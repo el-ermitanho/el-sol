@@ -89,5 +89,5 @@ if ($adb) {
 }
 Write-Host ""
 Write-Host "Listo. Cierra y vuelve a abrir VS Code / Kiro para que vean el PATH nuevo." -ForegroundColor Green
-Write-Host "Si hay más de un celular conectado (por ejemplo el Redmi que da internet), pon el del Motorola en"
-Write-Host "Ajustes → El Sol → Dispositivo Android (ZY22KKQ9LD)."
+Write-Host "Si hay más de un celular conectado pon su número de serie (columna izquierda de «adb devices») en"
+Write-Host "Ajustes → El Sol → Dispositivo Android."
