@@ -38,8 +38,8 @@ function validarUrl(entrada) {
   } catch (e) {
     return { ok: false, url: "", error: "La dirección de Ollama («" + texto.slice(0, 80) + "») no es válida. Ejemplo: " + URL_POR_DEFECTO };
   }
-  if (u.protocol !== "http:" && u.protocol !== "https:") {
-    return { ok: false, url: "", error: "La dirección de Ollama debe empezar con http:// (ejemplo: " + URL_POR_DEFECTO + ")." };
+  if (u.protocol !== "http:") {
+    return { ok: false, url: "", error: "La dirección de Ollama debe empezar con http:// (Ollama local no usa https; ejemplo: " + URL_POR_DEFECTO + ")." };
   }
   if (u.username || u.password) {
     return { ok: false, url: "", error: "La dirección de Ollama no debe llevar usuario ni contraseña." };
@@ -124,8 +124,11 @@ async function chat(o) {
   const control = typeof AbortController === "function" ? new AbortController() : null;
   const reloj = control ? setTimeout(() => control.abort(), espera) : null;
   let r;
+  let cuerpo;
   try {
     r = await hacerFetch(p.url, Object.assign({}, p.init, { signal: control ? control.signal : undefined }));
+    // el cuerpo también corre dentro del mismo límite de tiempo
+    cuerpo = typeof r.text === "function" ? await r.text() : JSON.stringify(await r.json());
   } catch (e) {
     if (e && e.name === "AbortError") {
       throw new ErrorOllama("Ollama tardó más de " + Math.round(espera / 1000) + " s en responder. En CPU un modelo grande es lento: prueba uno más pequeño o espera y reintenta.", "tiempo");
@@ -134,7 +137,6 @@ async function chat(o) {
   } finally {
     if (reloj) clearTimeout(reloj);
   }
-  const cuerpo = typeof r.text === "function" ? await r.text() : JSON.stringify(await r.json());
   return leerRespuesta(r.status, cuerpo, op.modelo);
 }
 

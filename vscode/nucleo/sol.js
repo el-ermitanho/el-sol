@@ -367,13 +367,31 @@ function leerClaveGuardada() {
   return { clave: "", origen: "" };
 }
 
-function leerJsonConfig(archivo) {
+/**
+ * Lee un config.json y dice en qué estado está: "ausente" | "vacio" | "ilegible" | "ok" (con `datos`).
+ * Entiende UTF-8 (con o sin BOM) y UTF-16 LE (lo que crea `>` en PowerShell 5, empieza con FF FE).
+ * Un archivo que existe, no está vacío y no se puede leer es "ilegible": puede tener la clave en texto plano.
+ */
+function leerArchivoConfig(archivo) {
+  let buf;
+  try { buf = fs.readFileSync(archivo); } catch (e) { return { estado: "ausente", datos: null }; }
+  let texto = buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe ? buf.slice(2).toString("utf16le") : buf.toString("utf8");
+  texto = texto.replace(/^\ufeff/, "");
+  if (!texto.trim()) return { estado: "vacio", datos: null };
   try {
-    const c = JSON.parse(fs.readFileSync(archivo, "utf8").replace(/^\ufeff/, ""));
-    return c && typeof c === "object" && !Array.isArray(c) ? c : null;
-  } catch (e) {
-    return null;
-  }
+    const c = JSON.parse(texto);
+    if (c && typeof c === "object" && !Array.isArray(c)) return { estado: "ok", datos: c };
+  } catch (e) { /* ilegible */ }
+  return { estado: "ilegible", datos: null };
+}
+
+function leerJsonConfig(archivo) {
+  return leerArchivoConfig(archivo).datos;
+}
+
+/** Estado de %APPDATA%\ElSol\config.json (ver leerArchivoConfig). */
+function estadoConfigPropia() {
+  return leerArchivoConfig(rutasConfig().sol).estado;
 }
 
 /**
@@ -388,7 +406,7 @@ function leerClavesViejas() {
 
 /**
  * Quita el campo `clave` de %APPDATA%\ElSol\config.json y conserva los demás (por ejemplo `modelo`).
- * Si no queda nada, borra el archivo. Nunca toca el de La Justicia. Devuelve true si quitó algo.
+ * Si no queda nada, borra el archivo. Si el archivo no se puede leer, NO lo toca. Nunca toca el de La Justicia. Devuelve true si quitó algo.
  */
 function quitarClaveDeConfigPropia() {
   const archivo = rutasConfig().sol;
@@ -745,6 +763,6 @@ module.exports = {
   normalizarEscenario, normalizarPlan, leerPlan, guardarPlan, crearCarpetaPlan, listarPlanes, rutaPlan, resumen,
   agregarAdjunto, quitarAdjunto, rutaAdjunto, quitarEscenario, nuevoEscenario, sumarEscenarios,
   tipoMime, esImagenIncrustable,
-  datosGit, rutasConfig, leerClaveGuardada, leerClavesViejas, quitarClaveDeConfigPropia, leerModeloGuardado,
+  datosGit, rutasConfig, leerClaveGuardada, leerClavesViejas, quitarClaveDeConfigPropia, estadoConfigPropia, leerArchivoConfig, leerModeloGuardado,
   instruccionesGemini, generarEscenarios, fetchConRespaldo, mensajeRed, limpiarClave, claveValida, plantillaPorReglas, criterios, extraerJson, escenariosDeTexto, esquemaOllama,
 };

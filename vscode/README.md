@@ -115,7 +115,8 @@ Con Ollama no se pide clave y nada sale de tu PC. Se usan los mismos prompts que
 - En CPU cada respuesta tarda entre 30 y 180 segundos; El Sol espera hasta 5 minutos. Si Ollama no responde, verás «Abre la app de Ollama».
 - Con modelos pequeños (4B) los **escenarios salen más simples** y a veces con menos pasos; revísalos. Si la respuesta no se puede leer, se usa la plantilla y se te avisa.
 - Las pruebas automáticas que escribe la IA (Playwright y Maestro) fallan más con modelos pequeños; revísalas antes de ejecutarlas. Solo se envía texto, nunca imágenes.
-- Por seguridad `elsol.ollamaUrl` solo acepta `localhost`, `127.0.0.1` o `[::1]`.
+- Por seguridad `elsol.ollamaUrl` solo acepta `http://` con `localhost`, `127.0.0.1` o `[::1]` (Ollama local no usa https), y estos tres ajustes solo se cambian en tu configuración de usuario: un `.vscode/settings.json` de otro repositorio no puede cambiarlos.
+- Las pruebas automáticas escritas por la IA piden confirmación antes de ejecutarse la primera vez (y cuando su código cambia): revísalas antes.
 
 ## Privacidad
 

@@ -181,6 +181,32 @@ module.exports = {
     }
   },
 
+  "config.json: UTF-16, vacío e ilegible"() {
+    const antes = process.env.APPDATA;
+    const dir = tmp();
+    try {
+      process.env.APPDATA = dir;
+      assert.strictEqual(S.estadoConfigPropia(), "ausente");
+      fs.mkdirSync(path.join(dir, "ElSol"));
+      const f = path.join(dir, "ElSol", "config.json");
+      fs.writeFileSync(f, "  \n");
+      assert.strictEqual(S.estadoConfigPropia(), "vacio");
+      fs.writeFileSync(f, '{"clave": "x",}');
+      assert.strictEqual(S.estadoConfigPropia(), "ilegible");
+      assert.strictEqual(S.quitarClaveDeConfigPropia(), false);
+      assert.strictEqual(fs.readFileSync(f, "utf8"), '{"clave": "x",}', "no se sobrescribe");
+      fs.writeFileSync(f, "[1,2]");
+      assert.strictEqual(S.estadoConfigPropia(), "ilegible");
+      fs.writeFileSync(f, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('{"clave":"uno","modelo":"m"}', "utf16le")]));
+      assert.strictEqual(S.estadoConfigPropia(), "ok");
+      assert.strictEqual(S.leerClavesViejas().sol, "uno");
+      assert.strictEqual(S.quitarClaveDeConfigPropia(), true);
+      assert.deepStrictEqual(JSON.parse(fs.readFileSync(f, "utf8")), { modelo: "m" });
+    } finally {
+      antes === undefined ? delete process.env.APPDATA : (process.env.APPDATA = antes);
+    }
+  },
+
   "crear, guardar, listar y adjuntar"() {
     const raiz = path.join(tmp(), "pruebas");
     const c1 = S.crearCarpetaPlan(raiz, "Login con Google", "2026-11-06T10:00:00");

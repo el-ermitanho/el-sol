@@ -588,6 +588,25 @@ function sinCerco(t) {
   return String(t || "").replace(/^\s*```[a-z]*\s*\n?/i, "").replace(/\n?```\s*$/, "").trim() + "\n";
 }
 
+/**
+ * Huella (sha256) del contenido de las pruebas generadas por IA (origen gemini u ollama) que se van a ejecutar.
+ * Vacía si no hay ninguna. Sirve para pedir confirmación solo cuando hay código nuevo o cambiado.
+ */
+function huellaGenerados(carpetaPlan, plan, ids) {
+  const crypto = require("crypto");
+  const h = crypto.createHash("sha256");
+  let hay = false;
+  for (const e of plan.escenarios) {
+    const a = e.automatizacion;
+    if (!a || (a.origen !== "gemini" && a.origen !== "ollama") || (ids && ids.length && !ids.includes(e.id))) continue;
+    let contenido;
+    try { contenido = fs.readFileSync(rutaArchivo(carpetaPlan, a)); } catch (err) { continue; }
+    hay = true;
+    h.update(e.id + "\0").update(contenido).update("\0");
+  }
+  return hay ? h.digest("hex") : "";
+}
+
 /** Revisa que lo que devolvió Gemini parezca una prueba de verdad (y le pone el título con el id). */
 function validarCodigo(codigo, plataforma, esc, motor) {
   const quien = motor || "Gemini";
@@ -666,5 +685,5 @@ module.exports = {
   ejecutarWeb, ejecutarAndroid, ejecutarJUnit,
   leerReportePlaywright, leerJUnit, artefactosEn, idDe, resumenError,
   aplicarResultados, observacionConResultado, ponerTitulo,
-  instruccionesWeb, instruccionesAndroid, generarCodigo, validarCodigo, resumirJerarquia, duracionLegible,
+  instruccionesWeb, instruccionesAndroid, huellaGenerados, generarCodigo, validarCodigo, resumirJerarquia, duracionLegible,
 };

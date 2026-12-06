@@ -26,12 +26,18 @@ module.exports = {
     assert.strictEqual(O.validarUrl("").url, "http://localhost:11434", "vacío = la de siempre");
     assert.strictEqual(O.validarUrl(undefined).url, "http://localhost:11434");
     assert.strictEqual(O.validarUrl("http://127.0.0.1:11434/base/").url, "http://127.0.0.1:11434/base");
-    for (const mal of ["http://192.168.1.5:11434", "http://ollama.miempresa.com", "https://example.com", "http://localhost.evil.com:11434", "http://localhost@evil.com", "http://user:pw@localhost:11434", "ftp://localhost", "no es una url", "http://127.0.0.2:11434", "http://0.0.0.0:11434"]) {
+    for (const mal of ["http://192.168.1.5:11434", "http://ollama.miempresa.com", "https://example.com", "https://localhost:11434", "http://localhost.evil.com:11434", "http://localhost@evil.com", "http://user:pw@localhost:11434", "ftp://localhost", "no es una url", "http://127.0.0.2:11434", "http://0.0.0.0:11434"]) {
       const r = O.validarUrl(mal);
       assert.strictEqual(r.ok, false, mal + " debería rechazarse");
       assert.ok(r.error && r.error.length > 10);
     }
     assert.ok(/solo usa Ollama en este mismo equipo/.test(O.validarUrl("http://192.168.1.5:11434").error));
+  },
+
+  "package.json: los ajustes de Ollama no se cambian desde un repo ajeno"() {
+    const props = require("../vscode/package.json").contributes.configuration.properties;
+    for (const k of ["elsol.proveedor", "elsol.ollamaUrl", "elsol.ollamaModelo"]) assert.strictEqual(props[k].scope, "machine", k);
+    assert.strictEqual(props["elsol.proveedor"].default, "gemini");
   },
 
   "ollama: proveedor por defecto es gemini"() {
@@ -84,6 +90,9 @@ module.exports = {
 
     const colgado = (_u, op) => new Promise((_ok, no) => op.signal.addEventListener("abort", () => { const e = new Error("abortado"); e.name = "AbortError"; no(e); }));
     await assert.rejects(() => O.chat({ prompt: "p", fetch: colgado, espera: 20 }), /tardó más de/);
+    // el cuerpo también corre dentro del mismo límite: cabecera rápida, cuerpo que nunca llega
+    const cuerpoColgado = async (_u, op) => ({ status: 200, text: () => new Promise((_ok, no) => op.signal.addEventListener("abort", () => { const e = new Error("abortado"); e.name = "AbortError"; no(e); })) });
+    await assert.rejects(() => O.chat({ prompt: "p", fetch: cuerpoColgado, espera: 20 }), /tardó más de/);
 
     await assert.rejects(() => O.chat({ prompt: "p", fetch: async () => ({ status: 404, text: async () => JSON.stringify({ error: "model not found" }) }) }), /ollama pull qwen3.5:4b/);
     let llamado = false;

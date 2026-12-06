@@ -14,6 +14,8 @@ const E = require("./nucleo/e2e.js");
 const O = require("./nucleo/ollama.js");
 
 const CLAVE_SECRETA = "elsol.claveGemini";
+const MARCA_DOS_CLAVES = "elsol.avisoDosClaves";
+const MARCA_JSON_ILEGIBLE = "elsol.avisoJsonIlegible";
 const MARCA_JUSTICIA = "elsol.claveJusticiaCopiada"; // la clave de La Justicia se lee una sola vez
 const paneles = new Map(); // carpeta del plan → Panel
 let salidaE2E = null; // canal de salida de las pruebas end-to-end
@@ -85,17 +87,31 @@ async function clave() {
  */
 async function migrarClaveVieja() {
   const viejas = S.leerClavesViejas();
-  let tiene = S.limpiarClave(await contexto.secrets.get(CLAVE_SECRETA));
+  const globalState = contexto.globalState;
+  const avisarUnaVez = async (marca, texto) => {
+    if (globalState && globalState.get(marca)) return;
+    if (globalState) await globalState.update(marca, true);
+    vscode.window.showWarningMessage("El Sol: " + texto);
+  };
+  // se compara siempre el valor ya limpio (limpiarClave quita espacios, comillas y caracteres invisibles de ambos lados)
+  const guardada = async () => S.limpiarClave(await contexto.secrets.get(CLAVE_SECRETA));
+  let tiene = await guardada();
   const notas = [];
   if (viejas.sol) {
     if (!tiene) {
       await contexto.secrets.store(CLAVE_SECRETA, viejas.sol);
-      tiene = viejas.sol;
+      tiene = await guardada();
+      if (tiene === viejas.sol && S.quitarClaveDeConfigPropia()) notas.push("pasé tu clave de Gemini al almacenamiento seguro del editor y la quité del archivo ElSol\\config.json");
+    } else if (tiene === viejas.sol) {
+      if (S.quitarClaveDeConfigPropia()) notas.push("la clave de Gemini de ElSol\\config.json ya estaba en el almacenamiento seguro: la quité del archivo");
+    } else {
+      // dos claves distintas: no se toca el archivo
+      await avisarUnaVez(MARCA_DOS_CLAVES, "hay dos claves de Gemini distintas: la del almacenamiento seguro (es la que se usa) y otra en texto plano en ElSol\\config.json, que no toqué. Si quieres quedarte con la del archivo, ponla con «El Sol: Configurar clave de Gemini» y se quitará sola del archivo; si prefieres la guardada, borra el campo «clave» de ese archivo a mano.");
     }
-    // el archivo se limpia solo cuando la clave ya está a salvo en el almacenamiento seguro
-    if (S.quitarClaveDeConfigPropia()) notas.push("pasé tu clave de Gemini al almacenamiento seguro del editor y la quité del archivo ElSol\\config.json");
   }
-  const globalState = contexto.globalState;
+  if (S.estadoConfigPropia() === "ilegible") {
+    await avisarUnaVez(MARCA_JSON_ILEGIBLE, "ElSol\\config.json no se puede leer; puede tener tu clave en texto plano: revísalo o bórralo. No lo modifiqué.");
+  }
   const yaLeida = globalState && globalState.get(MARCA_JUSTICIA);
   if (!tiene && viejas.justicia && !yaLeida) {
     await contexto.secrets.store(CLAVE_SECRETA, viejas.justicia);
@@ -730,6 +746,7 @@ class Panel {
   async e2eEjecutar(ids) {
     const lista = this.plan.escenarios.filter((x) => x.automatizacion && (!ids.length || ids.includes(x.id)));
     if (!lista.length) { vscode.window.showInformationMessage("El Sol: no hay escenarios con prueba automática. Usa Grabar, Generar o Vincular en un escenario."); return; }
+    if (!(await this.confirmarGenerados(lista.map((x) => x.id)))) return;
     this.ocupado = true;
     await this.enviarEstado();
     const out = this.salida();
@@ -761,6 +778,27 @@ class Panel {
       this.ocupado = false;
       await this.enviarEstado();
     }
+  }
+
+  /**
+   * Las pruebas escritas por la IA son código que se ejecuta en tu equipo, y el contenido de la página bajo prueba
+   * puede haberle metido instrucciones al modelo. Se pide confirmar la primera vez por plan y cada vez que el
+   * código generado cambió desde la última vez que lo confirmaste.
+   */
+  async confirmarGenerados(ids) {
+    const huella = E.huellaGenerados(this.carpeta, this.plan, ids);
+    if (!huella) return true;
+    const gs = contexto.globalState;
+    const clave = "elsol.generadosConfirmados:" + this.carpeta;
+    const memoria = (contexto.confirmadosEnMemoria = contexto.confirmadosEnMemoria || new Map());
+    const previa = gs ? gs.get(clave) : memoria.get(clave);
+    if (previa === huella) return true;
+    const b = await vscode.window.showWarningMessage(
+      "Vas a ejecutar pruebas escritas por IA. Es código que corre en tu equipo y la página que se probó pudo haberle colado instrucciones al modelo: revisa el código antes de ejecutarlo.",
+      { modal: true }, "Ejecutar");
+    if (b !== "Ejecutar") return false;
+    if (gs) await gs.update(clave, huella); else memoria.set(clave, huella);
+    return true;
   }
 
   e2ePreparar(plataforma) {
