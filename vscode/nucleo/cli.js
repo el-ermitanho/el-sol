@@ -6,7 +6,7 @@
  *   node cli.js nuevo "Título" caso.txt      crea pruebas/<fecha>-<título>/ con los escenarios
  *   node cli.js lista [carpeta-de-pruebas]    muestra los planes y su avance
  *   node cli.js pdf <carpeta-del-plan>        genera el PDF
- *   node cli.js clave <clave> [modelo]        guarda la clave de Gemini
+ *   node cli.js clave                         explica cómo dar la clave (variable GEMINI_API_KEY) o usar Ollama
  *   node cli.js e2e <carpeta-del-plan> [E03…] ejecuta las pruebas end-to-end y marca los escenarios
  *   node cli.js junit <carpeta-del-plan> <reporte.xml> "<comando>"
  *                                             corre tus pruebas (Cypress, Selenium…) y lee su JUnit
@@ -16,6 +16,7 @@
 const fs = require("fs");
 const path = require("path");
 const S = require("./sol.js");
+const O = require("./ollama.js");
 
 async function main(args) {
   const [orden, ...resto] = args;
@@ -24,8 +25,10 @@ async function main(args) {
       const [titulo, archivo] = resto;
       if (!titulo) { console.log('Uso: node cli.js nuevo "Título" [caso.txt]   (sin archivo, lee el caso de la entrada estándar)'); return 1; }
       const caso = archivo && archivo !== "-" ? fs.readFileSync(archivo, "utf8") : fs.readFileSync(0, "utf8");
+      const ollama = O.normalizarProveedor(process.env.ELSOL_PROVEEDOR) === "ollama";
       const c = S.leerClaveGuardada();
-      const r = await S.generarEscenarios(caso, { clave: c.clave, modelo: c.modelo });
+      if (!ollama && !c.clave && S.leerClavesViejas().sol) console.log("Aviso: la clave que estaba en %APPDATA%\\ElSol\\config.json ya no se lee desde la terminal. Ponla en la variable GEMINI_API_KEY o usa Ollama (ELSOL_PROVEEDOR=ollama).");
+      const r = await S.generarEscenarios(caso, { clave: c.clave, modelo: S.leerModeloGuardado(), proveedor: ollama ? "ollama" : "gemini", ollamaUrl: process.env.ELSOL_OLLAMA_URL, ollamaModelo: process.env.ELSOL_OLLAMA_MODELO });
       if (r.aviso) console.log("Aviso: " + r.aviso);
       const raiz = path.join(process.cwd(), "pruebas");
       const carpeta = S.crearCarpetaPlan(raiz, titulo);
@@ -51,8 +54,13 @@ async function main(args) {
       return 0;
     }
     case "clave": {
-      if (!resto[0]) { console.log("Uso: node cli.js clave <clave-de-gemini> [modelo]"); return 1; }
-      console.log("Clave guardada en " + S.guardarClave(resto[0], resto[1]));
+      console.log([
+        "Por seguridad, la clave de Gemini ya no se guarda en archivos de texto.",
+        "Desde la terminal usa una de estas dos opciones:",
+        "  - Gemini:  define la variable de entorno GEMINI_API_KEY (PowerShell: $env:GEMINI_API_KEY = \"tu-clave\").",
+        "  - Ollama (local, sin clave): ELSOL_PROVEEDOR=ollama; opcional ELSOL_OLLAMA_URL (solo localhost) y ELSOL_OLLAMA_MODELO (por defecto " + O.MODELO_POR_DEFECTO + ").",
+        "Dentro de VS Code o Kiro la clave se guarda con «El Sol: Configurar clave de Gemini» (almacenamiento seguro del editor).",
+      ].join("\n"));
       return 0;
     }
     case "e2e":

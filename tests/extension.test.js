@@ -25,7 +25,7 @@ function vscodeFalso(raiz) {
       workspaceFolders: [{ uri: Uri.file(raiz), name: "demo" }],
       getWorkspaceFolder: () => ({ uri: Uri.file(raiz) }),
       asRelativePath: (p) => path.relative(raiz, typeof p === "string" ? p : p.fsPath).split(path.sep).join("/"),
-      getConfiguration: () => ({ get: () => undefined }),
+      getConfiguration: () => ({ get: (k) => (registro.config || {})[k] }),
       createFileSystemWatcher: () => {
         const v = { cambios: [], onDidChange: (f) => v.cambios.push(f), onDidCreate: (f) => v.cambios.push(f), dispose() {} };
         registro.vigias.push(v);
@@ -220,6 +220,102 @@ module.exports = {
       assert.strictEqual(est.plan.fuente, "mixta");
       assert.ok(/Se agregaron 1/.test(est.aviso));
     } finally {
+      antes === undefined ? delete process.env.APPDATA : (process.env.APPDATA = antes);
+      if (geminiAntes !== undefined) process.env.GEMINI_API_KEY = geminiAntes;
+    }
+  },
+
+  async "la clave vieja pasa al almacenamiento seguro y se quita del JSON"() {
+    const raiz = fs.mkdtempSync(path.join(os.tmpdir(), "elsol-mig-"));
+    const antes = process.env.APPDATA;
+    const geminiAntes = process.env.GEMINI_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+    const appdata = path.join(raiz, "appdata");
+    process.env.APPDATA = appdata;
+    const escribir = (carpeta, datos) => { fs.mkdirSync(path.join(appdata, carpeta), { recursive: true }); fs.writeFileSync(path.join(appdata, carpeta, "config.json"), JSON.stringify(datos)); };
+    const leer = (carpeta) => fs.readFileSync(path.join(appdata, carpeta, "config.json"), "utf8");
+    const arrancar = async (secretos, globalState) => {
+      const { vscode, registro } = vscodeFalso(raiz);
+      const ext = cargarExtension(vscode);
+      ext.activate({ subscriptions: [], extensionPath: path.join(__dirname, "..", "vscode"), globalState,
+        secrets: { get: async (k) => secretos[k], store: async (k, v) => { secretos[k] = v; }, delete: async (k) => { delete secretos[k]; } } });
+      await esperar(50);
+      return registro;
+    };
+    const estado = () => { const m = {}; return { get: (k) => m[k], update: async (k, v) => { m[k] = v; } }; };
+    try {
+      // 1) clave en el JSON propio: se copia, se quita del JSON (queda el modelo) y se avisa sin mostrar la clave
+      escribir("ElSol", { clave: "AIzaSECRETA", modelo: "gemini-x" });
+      escribir("Justicia", { clave: "AIzaJUSTICIA" });
+      const justicia = leer("Justicia");
+      const secretos = {};
+      let reg = await arrancar(secretos, estado());
+      assert.strictEqual(secretos["elsol.claveGemini"], "AIzaSECRETA", "la de El Sol gana a la de La Justicia");
+      assert.deepStrictEqual(JSON.parse(leer("ElSol")), { modelo: "gemini-x" });
+      assert.strictEqual(leer("Justicia"), justicia, "el JSON de La Justicia no se toca");
+      assert.strictEqual(reg.avisos.length, 1);
+      assert.ok(/almacenamiento seguro/.test(reg.avisos[0][1]));
+      assert.ok(!JSON.stringify(reg.avisos).includes("SECRETA") && !JSON.stringify(reg.avisos).includes("JUSTICIA"), "la clave no aparece en los mensajes");
+
+      // 2) otra vez: no hay nada que migrar ni que avisar
+      reg = await arrancar(secretos, estado());
+      assert.strictEqual(reg.avisos.length, 0);
+      assert.strictEqual(secretos["elsol.claveGemini"], "AIzaSECRETA");
+
+      // 3) solo La Justicia: se copia una vez, sin modificar su archivo; y no se vuelve a leer
+      fs.unlinkSync(path.join(appdata, "ElSol", "config.json"));
+      const s3 = {};
+      const g3 = estado();
+      reg = await arrancar(s3, g3);
+      assert.strictEqual(s3["elsol.claveGemini"], "AIzaJUSTICIA");
+      assert.strictEqual(leer("Justicia"), justicia);
+      assert.ok(!JSON.stringify(reg.avisos).includes("JUSTICIA"));
+      delete s3["elsol.claveGemini"]; // el usuario la borra
+      await arrancar(s3, g3);
+      assert.strictEqual(s3["elsol.claveGemini"], undefined, "no se vuelve a copiar de La Justicia");
+
+      // 4) La Justicia ya sin clave: no pasa nada
+      escribir("Justicia", { otra: 1 });
+      const s4 = {};
+      reg = await arrancar(s4, estado());
+      assert.deepStrictEqual([s4["elsol.claveGemini"], reg.avisos.length], [undefined, 0]);
+    } finally {
+      antes === undefined ? delete process.env.APPDATA : (process.env.APPDATA = antes);
+      if (geminiAntes !== undefined) process.env.GEMINI_API_KEY = geminiAntes;
+    }
+  },
+
+  async "con Ollama no pide clave y arma los escenarios en local"() {
+    const raiz = fs.mkdtempSync(path.join(os.tmpdir(), "elsol-oll-"));
+    const antes = process.env.APPDATA;
+    process.env.APPDATA = path.join(raiz, "appdata");
+    const geminiAntes = process.env.GEMINI_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+    const fetchAntes = globalThis.fetch;
+    try {
+      const { vscode, registro } = vscodeFalso(raiz);
+      registro.config = { proveedor: "ollama", ollamaModelo: "qwen3.5:4b" };
+      const ext = cargarExtension(vscode);
+      ext.activate({ subscriptions: [], extensionPath: path.join(__dirname, "..", "vscode"), secrets: { get: async () => undefined, store: async () => {}, delete: async () => {} } });
+      let llamada = null;
+      globalThis.fetch = async (url, op) => {
+        llamada = { url, cuerpo: JSON.parse(op.body) };
+        const contenido = JSON.stringify({ escenarios: [{ titulo: "Exportar con filas", tipo: "feliz", prioridad: "alta", pasos: ["Abrir", "Exportar"], esperado: "Se descarga" }] });
+        return { ok: true, status: 200, text: async () => JSON.stringify({ message: { role: "assistant", content: contenido }, done: true }) };
+      };
+      registro.comandos["elsol.nuevo"]();
+      await esperar();
+      const panel = registro.paneles[0];
+      await panel.enviar({ tipo: "crear", modo: "gemini", titulo: "Exportar", caso: "Exportar reporte a Excel" });
+      const est = ultimoEstado(registro);
+      assert.strictEqual(est.proveedor, "ollama");
+      assert.strictEqual(est.plan.fuente, "ollama");
+      assert.deepStrictEqual(est.plan.escenarios.map((e) => e.titulo), ["Exportar con filas"]);
+      assert.strictEqual(llamada.url, "http://localhost:11434/api/chat");
+      assert.strictEqual(llamada.cuerpo.think, false);
+      assert.ok(!registro.avisos.some(([t]) => t === "aviso"), "sin avisos de clave");
+    } finally {
+      globalThis.fetch = fetchAntes;
       antes === undefined ? delete process.env.APPDATA : (process.env.APPDATA = antes);
       if (geminiAntes !== undefined) process.env.GEMINI_API_KEY = geminiAntes;
     }

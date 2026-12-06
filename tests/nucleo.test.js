@@ -147,7 +147,7 @@ module.exports = {
     assert.deepStrictEqual(S.extraerJson("Aquí van: [3] listo"), [3]);
   },
 
-  "clave compartida con La Justicia"() {
+  "la clave solo sale de GEMINI_API_KEY: los JSON viejos ya no se leen"() {
     const antes = { APPDATA: process.env.APPDATA, GEMINI_API_KEY: process.env.GEMINI_API_KEY };
     const dir = tmp();
     try {
@@ -156,11 +156,26 @@ module.exports = {
       assert.strictEqual(S.leerClaveGuardada().clave, "");
       fs.mkdirSync(path.join(dir, "Justicia"));
       fs.writeFileSync(path.join(dir, "Justicia", "config.json"), JSON.stringify({ clave: "de-justicia" }));
-      assert.deepStrictEqual([S.leerClaveGuardada().clave, S.leerClaveGuardada().origen], ["de-justicia", "configuración de La Justicia"]);
-      S.guardarClave("propia");
-      assert.strictEqual(S.leerClaveGuardada().clave, "propia");
+      fs.mkdirSync(path.join(dir, "ElSol"));
+      fs.writeFileSync(path.join(dir, "ElSol", "config.json"), JSON.stringify({ clave: "propia", modelo: "gemini-x" }));
+      assert.strictEqual(S.leerClaveGuardada().clave, "", "los archivos no cuentan como clave");
+      assert.deepStrictEqual(S.leerClavesViejas(), { sol: "propia", justicia: "de-justicia" });
       process.env.GEMINI_API_KEY = "env";
       assert.strictEqual(S.leerClaveGuardada().clave, "env");
+      assert.strictEqual(S.leerModeloGuardado(), "gemini-x");
+
+      // quitar la clave del JSON propio conserva el resto y no toca el de La Justicia
+      const justicia = fs.readFileSync(path.join(dir, "Justicia", "config.json"), "utf8");
+      assert.strictEqual(S.quitarClaveDeConfigPropia(), true);
+      assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(dir, "ElSol", "config.json"), "utf8")), { modelo: "gemini-x" });
+      assert.strictEqual(fs.readFileSync(path.join(dir, "Justicia", "config.json"), "utf8"), justicia);
+      assert.strictEqual(S.quitarClaveDeConfigPropia(), false, "sin clave no hay nada que quitar");
+      fs.writeFileSync(path.join(dir, "ElSol", "config.json"), "\ufeff" + JSON.stringify({ clave: "otra" }));
+      assert.strictEqual(S.quitarClaveDeConfigPropia(), true);
+      assert.ok(!fs.existsSync(path.join(dir, "ElSol", "config.json")), "si no queda nada, se borra el archivo");
+      fs.writeFileSync(path.join(dir, "ElSol", "config.json"), "no es json");
+      assert.strictEqual(S.quitarClaveDeConfigPropia(), false);
+      assert.deepStrictEqual(S.leerClavesViejas(), { sol: "", justicia: "de-justicia" });
     } finally {
       for (const [k, v] of Object.entries(antes)) v === undefined ? delete process.env[k] : (process.env[k] = v);
     }

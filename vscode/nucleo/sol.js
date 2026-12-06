@@ -16,6 +16,7 @@ const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
 const { execFileSync, spawn } = require("child_process");
+const O = require("./ollama.js");
 
 const VERSION_FORMATO = 1;
 const ARCHIVO_PLAN = "sol.json";
@@ -138,7 +139,7 @@ function normalizarPlan(p) {
     caso: texto(x.caso, 20000),
     creado: x.creado || ahora(),
     actualizado: x.actualizado || ahora(),
-    fuente: x.fuente === "gemini" ? "gemini" : x.fuente === "mixta" ? "mixta" : "plantilla",
+    fuente: ["gemini", "ollama", "mixta"].includes(x.fuente) ? x.fuente : "plantilla",
     responsable: texto(x.responsable, 120),
     e2e: require("./e2e.js").normalizarConfig(x.e2e),
     escenarios,
@@ -332,7 +333,11 @@ function datosGit(carpeta) {
 
 // ---------------------------------------------------------------- clave de Gemini
 
-/** Archivo de configuración compartido con La Justicia: si ya guardaste la clave allá, El Sol la usa. */
+/**
+ * Archivos de configuración de versiones anteriores. Ya no se usan para GUARDAR la clave: la clave de
+ * Gemini vive solo en el almacenamiento seguro del editor (SecretStorage) o en la variable GEMINI_API_KEY.
+ * Se siguen mirando solo para migrar una clave vieja (ver migrarClaveVieja en la extensión).
+ */
 function rutasConfig() {
   const base = process.env.APPDATA || path.join(os.homedir(), ".config");
   return { sol: path.join(base, "ElSol", "config.json"), justicia: path.join(base, "Justicia", "config.json") };
@@ -353,25 +358,52 @@ function claveValida(clave) {
   return /^[\x21-\x7e]+$/.test(String(clave || ""));
 }
 
+/**
+ * Clave que se puede usar fuera del editor (CLI, pruebas): SOLO la variable GEMINI_API_KEY.
+ * Ya no se lee ningún archivo con la clave en texto plano.
+ */
 function leerClaveGuardada() {
   if (process.env.GEMINI_API_KEY) return { clave: limpiarClave(process.env.GEMINI_API_KEY), origen: "variable GEMINI_API_KEY" };
-  const r = rutasConfig();
-  for (const [origen, archivo] of [["El Sol", r.sol], ["La Justicia", r.justicia]]) {
-    try {
-      const c = JSON.parse(fs.readFileSync(archivo, "utf8").replace(/^\ufeff/, ""));
-      if (c && c.clave) return { clave: limpiarClave(c.clave), origen: "configuración de " + origen, modelo: c.modelo };
-    } catch (e) { /* no existe */ }
-  }
   return { clave: "", origen: "" };
 }
 
-function guardarClave(clave, modelo) {
+function leerJsonConfig(archivo) {
+  try {
+    const c = JSON.parse(fs.readFileSync(archivo, "utf8").replace(/^\ufeff/, ""));
+    return c && typeof c === "object" && !Array.isArray(c) ? c : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+/**
+ * Claves en texto plano que dejaron versiones anteriores. Solo LEE (nunca modifica nada):
+ * { sol: "…"|"", justicia: "…"|"" }.
+ */
+function leerClavesViejas() {
+  const r = rutasConfig();
+  const de = (archivo) => { const c = leerJsonConfig(archivo); return c && c.clave ? limpiarClave(c.clave) : ""; };
+  return { sol: de(r.sol), justicia: de(r.justicia) };
+}
+
+/**
+ * Quita el campo `clave` de %APPDATA%\ElSol\config.json y conserva los demás (por ejemplo `modelo`).
+ * Si no queda nada, borra el archivo. Nunca toca el de La Justicia. Devuelve true si quitó algo.
+ */
+function quitarClaveDeConfigPropia() {
   const archivo = rutasConfig().sol;
-  fs.mkdirSync(path.dirname(archivo), { recursive: true });
-  const datos = { clave: limpiarClave(clave) };
-  if (modelo) datos.modelo = modelo;
-  escribirAtomico(archivo, JSON.stringify(datos, null, 2));
-  return archivo;
+  const c = leerJsonConfig(archivo);
+  if (!c || !("clave" in c)) return false;
+  delete c.clave;
+  if (Object.keys(c).length) escribirAtomico(archivo, JSON.stringify(c, null, 2));
+  else fs.unlinkSync(archivo);
+  return true;
+}
+
+/** Modelo de Gemini que dejó una versión anterior en el config propio (lo usa la CLI). */
+function leerModeloGuardado() {
+  const c = leerJsonConfig(rutasConfig().sol);
+  return c && typeof c.modelo === "string" ? c.modelo : undefined;
 }
 
 // ---------------------------------------------------------------- escenarios con Gemini
@@ -481,12 +513,14 @@ function peticionAparte(p) {
 /**
  * Pide los escenarios a Gemini. Si no hay clave, falla o responde mal, usa la plantilla por reglas.
  * opciones: { clave, modelo, fetch, existentes: [títulos], indicacion, cantidad }
- * Devuelve { escenarios, fuente: "gemini"|"plantilla", aviso }.
+ * Con opciones.proveedor === "ollama" usa el modelo local (ollamaUrl, ollamaModelo) y no pide clave.
+ * Devuelve { escenarios, fuente: "gemini"|"ollama"|"plantilla", aviso }.
  */
 async function generarEscenarios(caso, opciones) {
   const o = opciones || {};
   const respaldo = () => plantillaPorReglas(caso, { existentes: o.existentes });
   if (!texto(caso)) return { escenarios: [], fuente: "plantilla", aviso: "Escribe el caso de desarrollo primero." };
+  if (O.normalizarProveedor(o.proveedor) === "ollama") return generarConOllama(caso, o, respaldo);
   if (!o.clave) return { escenarios: respaldo(), fuente: "plantilla", aviso: "Sin clave de Gemini: escenarios armados con la plantilla." };
   if (!claveValida(o.clave)) return { escenarios: respaldo(), fuente: "plantilla", aviso: "La clave de Gemini tiene caracteres que no van (¿se pegó con algo de más?). Vuelve a ponerla con «El Sol: Configurar clave de Gemini». Escenarios armados con la plantilla." };
   const url = "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(o.modelo || MODELO_POR_DEFECTO) + ":generateContent";
@@ -516,21 +550,54 @@ async function generarEscenarios(caso, opciones) {
       const bloqueo = (j && j.promptFeedback && j.promptFeedback.blockReason) || (cand && cand.finishReason);
       return { escenarios: respaldo(), fuente: "plantilla", aviso: "Gemini no devolvió escenarios" + (bloqueo ? " (" + bloqueo + ")" : "") + ": se usó la plantilla." };
     }
-    let lista = extraerJson(crudo);
-    if (lista && !Array.isArray(lista) && Array.isArray(lista.escenarios)) lista = lista.escenarios;
-    if (!Array.isArray(lista) || !lista.length) throw new Error("respuesta sin lista");
-    const repetido = new Set((o.existentes || []).map(claveTitulo));
-    const escenarios = lista
-      .map((e, i) => normalizarEscenario(e, idEscenario(i + 1)))
-      .filter((e) => e.pasos.length && e.esperado && !repetido.has(claveTitulo(e.titulo)))
-      .slice(0, 30);
-    if (!escenarios.length) throw new Error("ningún escenario completo");
-    return { escenarios, fuente: "gemini", aviso: null };
+    return { escenarios: escenariosDeTexto(crudo, o.existentes), fuente: "gemini", aviso: null };
   } catch (e) {
     const motivo = e && e.name === "AbortError" ? "Gemini tardó demasiado" : "No pude usar Gemini (" + mensajeRed(e) + ")";
     return { escenarios: respaldo(), fuente: "plantilla", aviso: motivo + ": escenarios armados con la plantilla." };
   } finally {
     if (reloj) clearTimeout(reloj);
+  }
+}
+
+/** Convierte el JSON que devolvió la IA en escenarios completos y sin repetir. Lanza Error si no sirve. */
+function escenariosDeTexto(crudo, existentes) {
+  let lista = extraerJson(crudo);
+  if (lista && !Array.isArray(lista) && Array.isArray(lista.escenarios)) lista = lista.escenarios;
+  if (!Array.isArray(lista) || !lista.length) throw new Error("respuesta sin lista");
+  const repetido = new Set((existentes || []).map(claveTitulo));
+  const escenarios = lista
+    .map((e, i) => normalizarEscenario(e, idEscenario(i + 1)))
+    .filter((e) => e.pasos.length && e.esperado && !repetido.has(claveTitulo(e.titulo)))
+    .slice(0, 30);
+  if (!escenarios.length) throw new Error("ningún escenario completo");
+  return escenarios;
+}
+
+/** Esquema de la respuesta con Ollama: un objeto con la lista (los modelos pequeños lo siguen mejor que un arreglo suelto). */
+function esquemaOllama() {
+  return { type: "object", properties: { escenarios: O.aEsquemaJson(ESQUEMA_GEMINI) }, required: ["escenarios"] };
+}
+
+/**
+ * Pide los escenarios a Ollama (local) con los MISMOS prompts que Gemini. Si no responde o devuelve algo
+ * que no se puede leer, usa la plantilla con un aviso claro.
+ * opciones: { ollamaUrl, ollamaModelo, fetch, espera, existentes, indicacion, cantidad }.
+ */
+async function generarConOllama(caso, o, respaldo) {
+  const modelo = o.ollamaModelo || O.MODELO_POR_DEFECTO;
+  const usarPlantilla = (motivo) => ({ escenarios: respaldo(), fuente: "plantilla", aviso: motivo + " Escenarios armados con la plantilla." });
+  try {
+    const crudo = await O.chat({ url: o.ollamaUrl, modelo, prompt: instruccionesGemini(caso, o), formato: esquemaOllama(), temperatura: 0.2, espera: o.espera, fetch: o.fetch });
+    let escenarios;
+    try {
+      escenarios = escenariosDeTexto(crudo, o.existentes);
+    } catch (e) {
+      return usarPlantilla("Ollama (" + modelo + ") no devolvió escenarios que se puedan leer: los modelos pequeños a veces fallan, vuelve a intentarlo o prueba otro modelo.");
+    }
+    return { escenarios, fuente: "ollama", aviso: null };
+  } catch (e) {
+    if (e instanceof O.ErrorOllama) return usarPlantilla(e.message);
+    return usarPlantilla("No pude usar Ollama (" + mensajeRed(e) + ").");
   }
 }
 
@@ -678,6 +745,6 @@ module.exports = {
   normalizarEscenario, normalizarPlan, leerPlan, guardarPlan, crearCarpetaPlan, listarPlanes, rutaPlan, resumen,
   agregarAdjunto, quitarAdjunto, rutaAdjunto, quitarEscenario, nuevoEscenario, sumarEscenarios,
   tipoMime, esImagenIncrustable,
-  datosGit, rutasConfig, leerClaveGuardada, guardarClave,
-  instruccionesGemini, generarEscenarios, fetchConRespaldo, mensajeRed, limpiarClave, claveValida, plantillaPorReglas, criterios, extraerJson,
+  datosGit, rutasConfig, leerClaveGuardada, leerClavesViejas, quitarClaveDeConfigPropia, leerModeloGuardado,
+  instruccionesGemini, generarEscenarios, fetchConRespaldo, mensajeRed, limpiarClave, claveValida, plantillaPorReglas, criterios, extraerJson, escenariosDeTexto, esquemaOllama,
 };

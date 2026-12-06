@@ -1,6 +1,6 @@
 ﻿# XIX · El Sol — instalación en Windows.
 #   1. Instala la extensión en VS Code y en Kiro (los que encuentre).
-#   2. Clave de Gemini: usa la de La Justicia si ya la guardaste; si no, la pide (opcional).
+#   2. Indica cómo poner la clave de Gemini (se guarda en el almacenamiento seguro del editor, no en archivos).
 # No necesita Node.js: la extensión corre con el motor del propio editor.
 # Para quitarla: Desinstalar.bat.
 
@@ -21,27 +21,19 @@ foreach ($editor in @("code", "kiro")) {
     }
 }
 
-# 2) clave de Gemini (compartida con La Justicia)
+# 2) clave de Gemini: ya no se guarda en archivos de texto
 $propia = Join-Path $env:APPDATA "ElSol\config.json"
-$justicia = Join-Path $env:APPDATA "Justicia\config.json"
+Write-Host ""
 if ($env:GEMINI_API_KEY) {
     Write-Host "Se usará la clave de la variable GEMINI_API_KEY."
-} elseif (Test-Path $propia) {
-    Write-Host "Ya hay una clave guardada en $propia."
-} elseif (Test-Path $justicia) {
-    Write-Host "Se usará la misma clave de Gemini que guardaste para La Justicia."
 } else {
-    Write-Host ""
-    Write-Host "Pega tu clave de Gemini (aistudio.google.com → Get API key) para que la IA arme los escenarios."
-    Write-Host "Deja vacío para usar solo la plantilla. También puedes ponerla luego con «El Sol: Configurar clave de Gemini»."
-    $segura = Read-Host "Clave de Gemini" -AsSecureString
-    $clave = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($segura))
-    if ($clave) {
-        New-Item -ItemType Directory -Force -Path (Split-Path $propia) | Out-Null
-        [IO.File]::WriteAllText($propia, (@{ clave = $clave.Trim() } | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
-        Write-Host "Clave guardada en $propia."
-    }
+    Write-Host "Clave de Gemini (opcional): abre el editor y usa «El Sol: Configurar clave de Gemini»."
+    Write-Host "Se guarda en el almacenamiento seguro del editor, no en un archivo."
 }
+if (Test-Path $propia) {
+    Write-Host "Si tenías una clave en $propia, la extensión la pasa sola al almacenamiento seguro la primera vez que se abra y la quita de ese archivo."
+}
+Write-Host "Sin clave puedes usar Ollama (local y gratis): instala Ollama, corre 'ollama pull qwen3.5:4b' y pon el ajuste elsol.proveedor en ollama."
 
 Write-Host ""
 if ($instalada) {
