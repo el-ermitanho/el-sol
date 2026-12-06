@@ -144,6 +144,7 @@
   }
 
   function lineaClave() {
+    if (est.proveedor === "ollama") return h("p", { class: "nota" }, "Ollama (" + est.modelo + ") en este equipo: no hace falta clave y nada sale de tu PC. Con modelos pequeños los escenarios salen más simples y puede tardar un par de minutos.");
     if (est.clave) return h("p", { class: "nota" }, "Gemini (" + est.modelo + ") con la clave " + est.clave + ". ",
       h("button", { class: "enlace", onclick: () => enviar({ tipo: "configurarClave" }) }, "Cambiar clave"));
     return h("p", { class: "nota aviso" }, "Sin clave de Gemini: se usará la plantilla por reglas. ",
@@ -171,7 +172,7 @@
       h("label", { for: "indicacion" }, "Indicación para la IA"),
       indic,
       h("div", { class: "acciones" },
-        h("button", { class: "primario", disabled: est.ocupado, onclick: () => crear("gemini") }, est.ocupado ? "Armando escenarios…" : est.clave ? "Generar escenarios con Gemini" : "Generar escenarios"),
+        h("button", { class: "primario", disabled: est.ocupado, onclick: () => crear("gemini") }, est.ocupado ? "Armando escenarios…" : est.proveedor === "ollama" ? "Generar escenarios con Ollama" : est.clave ? "Generar escenarios con Gemini" : "Generar escenarios"),
         h("button", { disabled: est.ocupado, onclick: () => crear("plantilla") }, "Usar la plantilla (sin IA)"),
       ),
       lineaClave(),
@@ -225,7 +226,7 @@
         h("button", { class: "primario", disabled: est.ocupado, onclick: () => enviar({ tipo: "pdf" }) }, est.ocupado ? "Trabajando…" : "Generar PDF"),
         est.hayPdf ? h("button", { onclick: () => enviar({ tipo: "abrirPdf" }) }, "Abrir el último PDF") : null,
         h("button", { onclick: () => enviar({ tipo: "agregarEscenario" }) }, "+ Escenario"),
-        h("button", { disabled: est.ocupado, onclick: pedirMas, title: est.clave ? "Pide a Gemini escenarios que aún no estén" : "Sin clave: agrega los de la plantilla que falten" }, est.clave ? "Más escenarios con IA" : "Más escenarios"),
+        h("button", { disabled: est.ocupado, onclick: pedirMas, title: est.clave ? "Pide a la IA escenarios que aún no estén" : "Sin clave: agrega los de la plantilla que falten" }, est.clave ? "Más escenarios con IA" : "Más escenarios"),
         r.automatizados ? h("button", { disabled: est.ocupado, title: "Ejecuta las pruebas end-to-end de los escenarios automatizados y los marca", onclick: () => enviar({ tipo: "e2eEjecutar", ids: [] }) }, "▶ Ejecutar automatizadas (" + r.automatizados + ")") : null,
         h("button", { class: "secundario", onclick: () => enviar({ tipo: "mostrarCarpeta" }) }, "Carpeta"),
         h("button", { class: "secundario", onclick: () => enviar({ tipo: "abrirJson" }) }, "sol.json"),

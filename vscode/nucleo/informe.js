@@ -275,7 +275,7 @@ function portada(L, plan, r, git, fecha) {
     ["Responsable", plan.responsable || git.autor || "—"],
     ["Fecha del informe", fechaLarga(fecha)],
     ["Plan creado", fechaLarga(plan.creado)],
-    ["Escenarios generados con", plan.fuente === "gemini" ? "Gemini (revisados por el probador)" : plan.fuente === "mixta" ? "Gemini y plantilla" : "Plantilla por reglas"],
+    ["Escenarios generados con", plan.fuente === "gemini" ? "Gemini (revisados por el probador)" : plan.fuente === "ollama" ? "Ollama, modelo local (revisados por el probador)" : plan.fuente === "mixta" ? "IA (Gemini u Ollama) y plantilla" : "Plantilla por reglas"],
     ["Evidencias", r.adjuntos + (r.adjuntos === 1 ? " archivo" : " archivos")],
   ];
   L.linea(L.y + 12);

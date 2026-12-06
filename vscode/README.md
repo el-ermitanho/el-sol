@@ -11,7 +11,8 @@ El Sol deja todo a la luz: lo que se probó, cómo salió y con qué evidencia.
 ## Qué hace
 
 - **Escenarios con Gemini** (gratis con límite diario): camino feliz, validaciones, casos borde, errores, permisos, interfaz y regresión, con pasos y resultado esperado. Sin clave, sin internet o si Gemini no responde, usa una **plantilla por reglas** que saca los criterios del caso y agrega escenarios según el tema (formularios, inicio de sesión, red, listas, archivos, Android, pagos).
-- **Más escenarios**: pide a Gemini otros que todavía no estén, con una indicación opcional («accesibilidad», «sin conexión»…).
+- **Ollama (local, opcional)**: en vez de Gemini puedes usar un modelo en tu propio PC: gratis, sin clave y **nada sale de tu equipo**. Ver «Usar Ollama».
+- **Más escenarios**: pide a la IA otros que todavía no estén, con una indicación opcional («accesibilidad», «sin conexión»…).
 - **Checklist**: botones de estado con atajos de una tecla fuera de los campos de texto (P pasó, F falló, B bloqueado, N no aplica, 0 pendiente), filtros y barra de avance. Todo se puede editar: título, tipo, prioridad, precondiciones, pasos y resultado esperado.
 - **Evidencias por escenario**: botón **Adjuntar…**, **pegar una captura con Ctrl+V** (va al escenario donde estás) o arrastrar archivos (mantén **Shift** al soltar, así VS Code no abre el archivo).
 - **Pruebas end-to-end**: graba, genera con Gemini o vincula pruebas de Playwright (web) y Maestro (Android); al ejecutarlas se marcan los estados y se adjuntan las capturas.
@@ -22,7 +23,7 @@ Mira un informe de ejemplo: [docs/ejemplo-informe.pdf](https://github.com/davids
 ## Instalar (Windows)
 
 1. Doble clic en **`Instalar.bat`**. Instala `dist/el-sol-0.3.3.vsix` en VS Code y en Kiro (los que encuentre).
-2. Clave de Gemini: si ya la guardaste para **La Justicia**, El Sol usa la misma. Si no, el instalador la pide (opcional). También se cambia luego con **El Sol: Configurar clave de Gemini**.
+2. Clave de Gemini (opcional): ponla con **El Sol: Configurar clave de Gemini**. Se guarda en el **almacenamiento seguro** del editor, nunca en un archivo de texto. Si tenías una clave en `%APPDATA%\ElSol\config.json` (versiones anteriores), la extensión la pasa sola al almacenamiento seguro, la quita de ese archivo y te avisa; si la tenías en La Justicia, la copia una sola vez (sin tocar el archivo de La Justicia). Prefieres no usar clave: elige **Ollama** (abajo).
 
 A mano: Extensiones → `···` → **Instalar desde VSIX…** → `dist/el-sol-0.3.3.vsix`.
 
@@ -96,13 +97,30 @@ pruebas/
 |---|---|---|
 | `elsol.carpeta` | `pruebas` | Carpeta del proyecto donde se guardan los planes. |
 | `elsol.modelo` | `gemini-3.5-flash-lite` | Modelo de Gemini. `gemini-3.8-flash` escribe mejor pero tiene menos cupo gratis. |
+| `elsol.proveedor` | `gemini` | Motor de IA: `gemini` (nube de Google, con clave) u `ollama` (modelo local, sin clave). |
+| `elsol.ollamaUrl` | `http://localhost:11434` | Dirección de Ollama. Solo `localhost`, `127.0.0.1` o `[::1]`; otra se rechaza. |
+| `elsol.ollamaModelo` | `qwen3.5:4b` | Modelo de Ollama. |
 | `elsol.cantidad` | `entre 8 y 15 escenarios` | Cuántos escenarios pedir en un plan nuevo. |
 | `elsol.abrirPdfAlTerminar` | `true` | Abrir el PDF al generarlo. |
 | `elsol.dispositivoAndroid` | (vacío) | Número de serie del celular para Maestro. Vacío = `ANDROID_SERIAL` o el único conectado. |
 
+## Usar Ollama (local, gratis)
+
+1. Instala [Ollama](https://ollama.com) y ábrelo (la app queda en la bandeja del sistema).
+2. Descarga el modelo una vez: `ollama pull qwen3.5:4b`.
+3. En los ajustes de VS Code o Kiro busca **El Sol** y pon `elsol.proveedor` en `ollama` (si cambias el modelo, ajusta `elsol.ollamaModelo`).
+
+Con Ollama no se pide clave y nada sale de tu PC. Se usan los mismos prompts que con Gemini. Ten en cuenta:
+
+- En CPU cada respuesta tarda entre 30 y 180 segundos; El Sol espera hasta 5 minutos. Si Ollama no responde, verás «Abre la app de Ollama».
+- Con modelos pequeños (4B) los **escenarios salen más simples** y a veces con menos pasos; revísalos. Si la respuesta no se puede leer, se usa la plantilla y se te avisa.
+- Las pruebas automáticas que escribe la IA (Playwright y Maestro) fallan más con modelos pequeños; revísalas antes de ejecutarlas. Solo se envía texto, nunca imágenes.
+- Por seguridad `elsol.ollamaUrl` solo acepta `http://` con `localhost`, `127.0.0.1` o `[::1]` (Ollama local no usa https), y estos tres ajustes solo se cambian en tu configuración de usuario: un `.vscode/settings.json` de otro repositorio no puede cambiarlos.
+- Las pruebas automáticas escritas por la IA piden confirmación antes de ejecutarse la primera vez (y cuando su código cambia): revísalas antes.
+
 ## Privacidad
 
-Con Gemini, **el texto del caso se envía a Google** (API de Gemini, con tu clave). No pegues contraseñas, datos de clientes ni información confidencial en el caso. Las evidencias **nunca** se envían: se quedan en tu carpeta y en el PDF.
+Con Gemini, **el texto del caso se envía a Google** (API de Gemini, con tu clave, guardada en el almacenamiento seguro del editor). Con Ollama no sale de tu PC. No pegues contraseñas, datos de clientes ni información confidencial en el caso. Las evidencias **nunca** se envían: se quedan en tu carpeta y en el PDF.
 
 ## Desde la terminal (Visual Studio, Android Studio…)
 
@@ -114,12 +132,14 @@ node C:\Git\el-sol\vscode\nucleo\cli.js lista
 node C:\Git\el-sol\vscode\nucleo\cli.js pdf pruebas\2026-11-06-busqueda-de-productos
 ```
 
+Desde la terminal la clave de Gemini **ya no se lee de archivos**: define la variable `GEMINI_API_KEY` (`$env:GEMINI_API_KEY = "tu-clave"` en PowerShell) o usa Ollama con `ELSOL_PROVEEDOR=ollama` (opcional `ELSOL_OLLAMA_URL` y `ELSOL_OLLAMA_MODELO`). `node cli.js clave` lo explica.
+
 Los estados y las evidencias se marcan en VS Code o Kiro (o editando `sol.json`).
 
 ## Para desarrollar
 
 - `vscode/extension.js`: comandos y panel (webview). `vscode/media/`: interfaz del panel.
-- `vscode/nucleo/sol.js`: formato del plan, Gemini, plantilla y adjuntos (sin VS Code, sin dependencias).
+- `vscode/nucleo/sol.js`: formato del plan, Gemini, plantilla y adjuntos (sin VS Code, sin dependencias). `ollama.js`: validar la dirección, armar la petición y leer la respuesta de Ollama.
 - `vscode/nucleo/e2e.js`: pruebas automáticas (Playwright, Maestro, JUnit) y lectura de sus reportes. `capturar-pagina.js`: árbol de accesibilidad para Gemini.
 - `vscode/nucleo/informe.js`: el PDF, con [pdf-lib](https://github.com/Hopding/pdf-lib) 1.17.1 (MIT) incluido en `vscode/vendor/`.
 - Pruebas: `node tests/correr.js` (núcleo, PDF, extensión con un VS Code simulado y, si está Playwright, el panel en Chromium).

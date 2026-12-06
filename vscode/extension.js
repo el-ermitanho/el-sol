@@ -11,8 +11,12 @@ const path = require("path");
 const crypto = require("crypto");
 const S = require("./nucleo/sol.js");
 const E = require("./nucleo/e2e.js");
+const O = require("./nucleo/ollama.js");
 
 const CLAVE_SECRETA = "elsol.claveGemini";
+const MARCA_DOS_CLAVES = "elsol.avisoDosClaves";
+const MARCA_JSON_ILEGIBLE = "elsol.avisoJsonIlegible";
+const MARCA_JUSTICIA = "elsol.claveJusticiaCopiada"; // la clave de La Justicia se lee una sola vez
 const paneles = new Map(); // carpeta del plan → Panel
 let salidaE2E = null; // canal de salida de las pruebas end-to-end
 
@@ -38,6 +42,7 @@ function activate(context) {
       return panel.e2eEjecutar([]);
     }),
   );
+  migrarClaveVieja().catch((e) => vscode.window.showWarningMessage("El Sol: no pude pasar la clave guardada a un lugar seguro (" + (e && e.message) + "). Ponla con «El Sol: Configurar clave de Gemini»."));
 }
 
 function deactivate() {}
@@ -52,14 +57,68 @@ function ajustes() {
     cantidad: c.get("cantidad") || "entre 8 y 15 escenarios",
     abrirPdf: c.get("abrirPdfAlTerminar") !== false,
     dispositivo: E.dispositivoAndroid(c.get("dispositivoAndroid")),
+    proveedor: O.normalizarProveedor(c.get("proveedor")),
+    ollamaUrl: c.get("ollamaUrl") || O.URL_POR_DEFECTO,
+    ollamaModelo: c.get("ollamaModelo") || O.MODELO_POR_DEFECTO,
   };
 }
 
-/** Clave de Gemini: la de la extensión, o la variable GEMINI_API_KEY, o la que guardó La Justicia. */
+/** Lo que necesita el núcleo para hablar con el motor elegido (Gemini con clave, u Ollama local sin clave). */
+async function opcionesIA() {
+  const a = ajustes();
+  if (a.proveedor === "ollama") return { proveedor: "ollama", ollamaUrl: a.ollamaUrl, ollamaModelo: a.ollamaModelo };
+  const c = await clave();
+  return { proveedor: "gemini", clave: c.clave, modelo: a.modelo };
+}
+
+/** Clave de Gemini: solo la del almacenamiento seguro de la extensión o la variable GEMINI_API_KEY. */
 async function clave() {
   const propia = S.limpiarClave(await contexto.secrets.get(CLAVE_SECRETA));
   if (propia) return { clave: propia, origen: "guardada en El Sol" };
   return S.leerClaveGuardada();
+}
+
+/**
+ * Versiones anteriores guardaban la clave en texto plano en %APPDATA%\ElSol\config.json (y compartían la de
+ * La Justicia en %APPDATA%\Justicia\config.json). Aquí se pasa al almacenamiento seguro:
+ *  - la de El Sol se copia y se QUITA del JSON (los demás campos se conservan);
+ *  - la de La Justicia solo se LEE, una vez, si El Sol aún no tiene clave; ese archivo no se toca.
+ * La clave nunca se escribe en mensajes ni en registros.
+ */
+async function migrarClaveVieja() {
+  const viejas = S.leerClavesViejas();
+  const globalState = contexto.globalState;
+  const avisarUnaVez = async (marca, texto) => {
+    if (globalState && globalState.get(marca)) return;
+    if (globalState) await globalState.update(marca, true);
+    vscode.window.showWarningMessage("El Sol: " + texto);
+  };
+  // se compara siempre el valor ya limpio (limpiarClave quita espacios, comillas y caracteres invisibles de ambos lados)
+  const guardada = async () => S.limpiarClave(await contexto.secrets.get(CLAVE_SECRETA));
+  let tiene = await guardada();
+  const notas = [];
+  if (viejas.sol) {
+    if (!tiene) {
+      await contexto.secrets.store(CLAVE_SECRETA, viejas.sol);
+      tiene = await guardada();
+      if (tiene === viejas.sol && S.quitarClaveDeConfigPropia()) notas.push("pasé tu clave de Gemini al almacenamiento seguro del editor y la quité del archivo ElSol\\config.json");
+    } else if (tiene === viejas.sol) {
+      if (S.quitarClaveDeConfigPropia()) notas.push("la clave de Gemini de ElSol\\config.json ya estaba en el almacenamiento seguro: la quité del archivo");
+    } else {
+      // dos claves distintas: no se toca el archivo
+      await avisarUnaVez(MARCA_DOS_CLAVES, "hay dos claves de Gemini distintas: la del almacenamiento seguro (es la que se usa) y otra en texto plano en ElSol\\config.json, que no toqué. Si quieres quedarte con la del archivo, ponla con «El Sol: Configurar clave de Gemini» y se quitará sola del archivo; si prefieres la guardada, borra el campo «clave» de ese archivo a mano.");
+    }
+  }
+  if (S.estadoConfigPropia() === "ilegible") {
+    await avisarUnaVez(MARCA_JSON_ILEGIBLE, "ElSol\\config.json no se puede leer; puede tener tu clave en texto plano: revísalo o bórralo. No lo modifiqué.");
+  }
+  const yaLeida = globalState && globalState.get(MARCA_JUSTICIA);
+  if (!tiene && viejas.justicia && !yaLeida) {
+    await contexto.secrets.store(CLAVE_SECRETA, viejas.justicia);
+    if (globalState) await globalState.update(MARCA_JUSTICIA, true);
+    notas.push("copié al almacenamiento seguro la clave de Gemini que tenías en La Justicia (ese archivo no se tocó y El Sol ya no lo vuelve a leer)");
+  }
+  if (notas.length) vscode.window.showInformationMessage("El Sol: " + notas.join("; ") + ".");
 }
 
 async function configurarClave() {
@@ -73,7 +132,8 @@ async function configurarClave() {
   if (valor === undefined) return false;
   if (!valor.trim()) {
     await contexto.secrets.delete(CLAVE_SECRETA);
-    vscode.window.showInformationMessage("El Sol: clave borrada. " + (S.leerClaveGuardada().clave ? "Se seguirá usando la de " + S.leerClaveGuardada().origen + "." : "Los escenarios se armarán con la plantilla."));
+    if (contexto.globalState) await contexto.globalState.update(MARCA_JUSTICIA, true); // borrada a propósito: no se vuelve a copiar
+    vscode.window.showInformationMessage("El Sol: clave borrada. " + (S.leerClaveGuardada().clave ? "Se seguirá usando la de la " + S.leerClaveGuardada().origen + "." : "Los escenarios se armarán con la plantilla."));
   } else {
     await contexto.secrets.store(CLAVE_SECRETA, S.limpiarClave(valor));
     vscode.window.showInformationMessage("El Sol: clave de Gemini guardada.");
@@ -280,11 +340,15 @@ class Panel {
 
   async enviarEstado(extra) {
     const c = await clave();
+    const a = ajustes();
+    const ollama = a.proveedor === "ollama";
     const base = {
       tipo: "estado",
       ocupado: this.ocupado,
-      clave: c.clave ? c.origen : "",
-      modelo: ajustes().modelo,
+      proveedor: a.proveedor,
+      // con Ollama no hace falta clave: se marca como "lista" para que el panel ofrezca la IA
+      clave: ollama ? "local" : c.clave ? c.origen : "",
+      modelo: ollama ? a.ollamaModelo : a.modelo,
       estados: S.ESTADOS,
       tipos: S.TIPOS,
       prioridades: S.PRIORIDADES,
@@ -502,8 +566,7 @@ class Panel {
     if (m.modo === "plantilla") {
       r = { escenarios: S.plantillaPorReglas(caso), fuente: "plantilla", aviso: null };
     } else {
-      const c = await clave();
-      r = await S.generarEscenarios(caso, { clave: c.clave, modelo: ajustes().modelo, cantidad: ajustes().cantidad, indicacion: m.indicacion });
+      r = await S.generarEscenarios(caso, Object.assign(await opcionesIA(), { cantidad: ajustes().cantidad, indicacion: m.indicacion }));
     }
     const git = S.datosGit(this.raizProyecto);
     const carpeta = S.crearCarpetaPlan(path.join(this.raizProyecto, ajustes().carpeta), titulo);
@@ -518,13 +581,10 @@ class Panel {
     this.ocupado = true;
     await this.enviarEstado();
     try {
-      const c = await clave();
-      const r = await S.generarEscenarios(this.plan.caso, {
-        clave: c.clave,
-        modelo: ajustes().modelo,
+      const r = await S.generarEscenarios(this.plan.caso, Object.assign(await opcionesIA(), {
         existentes: this.plan.escenarios.map((e) => e.titulo),
         indicacion,
-      });
+      }));
       const agregados = S.sumarEscenarios(this.plan, r.escenarios);
       if (agregados.length && r.fuente !== this.plan.fuente) this.plan.fuente = "mixta";
       this.guardar();
@@ -600,8 +660,8 @@ class Panel {
     if (!dato) return;
     // guardar() cambia this.plan por uno nuevo: el escenario se busca después de cada espera
     const e = this.escenario(id);
-    const c = await clave();
-    if (!c.clave) { vscode.window.showWarningMessage("El Sol: para generar la prueba hace falta la clave de Gemini.", "Configurar clave").then((b) => b && configurarClave()); return; }
+    const ia = await opcionesIA();
+    if (ia.proveedor === "gemini" && !ia.clave) { vscode.window.showWarningMessage("El Sol: para generar la prueba hace falta la clave de Gemini (o elige Ollama en los ajustes de El Sol).", "Configurar clave").then((b) => b && configurarClave()); return; }
     const archivo = E.archivoNuevo(e.id, plataforma);
     const ruta = path.join(this.carpeta, archivo);
     if (fs.existsSync(ruta)) {
@@ -612,7 +672,7 @@ class Panel {
     await this.enviarEstado();
     try {
       const codigo = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: "El Sol: escribiendo la prueba de " + e.id + "…" }, async (prog) => {
-        const opciones = { clave: c.clave, modelo: ajustes().modelo };
+        const opciones = Object.assign({}, ia);
         if (plataforma === "android") {
           prog.report({ message: "leyendo la pantalla del celular (maestro hierarchy)" });
           const r = await E.correr({ cmd: E.binMaestro(), args: E.conDispositivo(["hierarchy"], ajustes().dispositivo) }, { cwd: this.raiz(), env: E.entornoMaestro() });
@@ -623,13 +683,13 @@ class Panel {
           prog.report({ message: "leyendo la página " + dato });
           const r = await this.capturar(dato);
           try { const j = JSON.parse(r.salida); if (j.snapshot) opciones.pagina = j; else if (j.error) this.salida().appendLine("No pude leer " + dato + ": " + j.error); } catch (err) { /* sin página: Gemini usa los pasos */ }
-          prog.report({ message: "pidiendo la prueba a Gemini" });
+          prog.report({ message: ia.proveedor === "ollama" ? "pidiendo la prueba a Ollama (en CPU puede tardar unos minutos)" : "pidiendo la prueba a Gemini" });
         }
         return E.generarCodigo(plataforma, e, this.plan, opciones);
       });
       E.prepararCarpeta(this.carpeta, this.plan);
       fs.writeFileSync(ruta, codigo);
-      this.escenario(id).automatizacion = E.normalizarAutomatizacion({ plataforma, archivo, origen: "gemini" });
+      this.escenario(id).automatizacion = E.normalizarAutomatizacion({ plataforma, archivo, origen: ia.proveedor === "ollama" ? "ollama" : "gemini" });
       this.guardar();
       vscode.window.showTextDocument(vscode.Uri.file(ruta), { viewColumn: vscode.ViewColumn.Beside, preview: false });
       const variables = [...new Set((codigo.match(/process\.env\.([A-Z0-9_]+)|\$\{([A-Z0-9_]+)\}/g) || []).map((x) => x.replace(/process\.env\.|\$\{|\}/g, "")))];
@@ -686,6 +746,7 @@ class Panel {
   async e2eEjecutar(ids) {
     const lista = this.plan.escenarios.filter((x) => x.automatizacion && (!ids.length || ids.includes(x.id)));
     if (!lista.length) { vscode.window.showInformationMessage("El Sol: no hay escenarios con prueba automática. Usa Grabar, Generar o Vincular en un escenario."); return; }
+    if (!(await this.confirmarGenerados(lista.map((x) => x.id)))) return;
     this.ocupado = true;
     await this.enviarEstado();
     const out = this.salida();
@@ -717,6 +778,27 @@ class Panel {
       this.ocupado = false;
       await this.enviarEstado();
     }
+  }
+
+  /**
+   * Las pruebas escritas por la IA son código que se ejecuta en tu equipo, y el contenido de la página bajo prueba
+   * puede haberle metido instrucciones al modelo. Se pide confirmar la primera vez por plan y cada vez que el
+   * código generado cambió desde la última vez que lo confirmaste.
+   */
+  async confirmarGenerados(ids) {
+    const huella = E.huellaGenerados(this.carpeta, this.plan, ids);
+    if (!huella) return true;
+    const gs = contexto.globalState;
+    const clave = "elsol.generadosConfirmados:" + this.carpeta;
+    const memoria = (contexto.confirmadosEnMemoria = contexto.confirmadosEnMemoria || new Map());
+    const previa = gs ? gs.get(clave) : memoria.get(clave);
+    if (previa === huella) return true;
+    const b = await vscode.window.showWarningMessage(
+      "Vas a ejecutar pruebas escritas por IA. Es código que corre en tu equipo y la página que se probó pudo haberle colado instrucciones al modelo: revisa el código antes de ejecutarlo.",
+      { modal: true }, "Ejecutar");
+    if (b !== "Ejecutar") return false;
+    if (gs) await gs.update(clave, huella); else memoria.set(clave, huella);
+    return true;
   }
 
   e2ePreparar(plataforma) {

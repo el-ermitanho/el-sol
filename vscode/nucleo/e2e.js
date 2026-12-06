@@ -25,11 +25,12 @@ const fs = require("fs");
 const path = require("path");
 const childProcess = require("child_process");
 const S = require("./sol.js");
+const O = require("./ollama.js");
 
 const CARPETA = "e2e";
 const RESULTADOS = ".resultados";
 const PLATAFORMAS = { web: "Web (Playwright)", android: "Android (Maestro)", junit: "Otro (reporte JUnit)" };
-const ORIGENES = { grabada: "Grabada", gemini: "Generada con Gemini", existente: "Existente" };
+const ORIGENES = { grabada: "Grabada", gemini: "Generada con Gemini", ollama: "Generada con Ollama", existente: "Existente" };
 const MARCA = "» E2E"; // el signo » sí existe en las fuentes del PDF
 const PREFIJO_EVIDENCIA = "e2e-";
 
@@ -587,23 +588,51 @@ function sinCerco(t) {
   return String(t || "").replace(/^\s*```[a-z]*\s*\n?/i, "").replace(/\n?```\s*$/, "").trim() + "\n";
 }
 
+/**
+ * Huella (sha256) del contenido de las pruebas generadas por IA (origen gemini u ollama) que se van a ejecutar.
+ * Vacía si no hay ninguna. Sirve para pedir confirmación solo cuando hay código nuevo o cambiado.
+ */
+function huellaGenerados(carpetaPlan, plan, ids) {
+  const crypto = require("crypto");
+  const h = crypto.createHash("sha256");
+  let hay = false;
+  for (const e of plan.escenarios) {
+    const a = e.automatizacion;
+    if (!a || (a.origen !== "gemini" && a.origen !== "ollama") || (ids && ids.length && !ids.includes(e.id))) continue;
+    let contenido;
+    try { contenido = fs.readFileSync(rutaArchivo(carpetaPlan, a)); } catch (err) { continue; }
+    hay = true;
+    h.update(e.id + "\0").update(contenido).update("\0");
+  }
+  return hay ? h.digest("hex") : "";
+}
+
 /** Revisa que lo que devolvió Gemini parezca una prueba de verdad (y le pone el título con el id). */
-function validarCodigo(codigo, plataforma, esc) {
+function validarCodigo(codigo, plataforma, esc, motor) {
+  const quien = motor || "Gemini";
   if (plataforma === "android") {
-    if (!/^\s*appId\s*:/m.test(codigo) || !/^---\s*$/m.test(codigo)) throw new Error("Gemini no devolvió un flujo de Maestro válido (falta appId o ---).");
+    if (!/^\s*appId\s*:/m.test(codigo) || !/^---\s*$/m.test(codigo)) throw new Error(quien + " no devolvió un flujo de Maestro válido (falta appId o ---)." + (motor ? " Los modelos pequeños fallan más aquí: reintenta o usa Gemini." : ""));
     if (!/launchApp/.test(codigo)) throw new Error("El flujo no abre la app (falta launchApp).");
     return codigo;
   }
-  if (!/@playwright\/test/.test(codigo) || !/\btest\s*\(/.test(codigo)) throw new Error("Gemini no devolvió una prueba de Playwright (falta import o test()).");
+  if (!/@playwright\/test/.test(codigo) || !/\btest\s*\(/.test(codigo)) throw new Error(quien + " no devolvió una prueba de Playwright (falta import o test())." + (motor ? " Los modelos pequeños fallan más aquí: reintenta o usa Gemini." : ""));
   return ponerTitulo(codigo, esc);
 }
 
 /**
- * Pide el código a Gemini. opciones: { clave, modelo, fetch, pagina: {url, snapshot}, pantalla }.
+ * Pide el código a Gemini (o a Ollama con proveedor "ollama"). opciones: { clave, modelo, fetch, pagina: {url, snapshot},
+ * pantalla, proveedor, ollamaUrl, ollamaModelo }.
  * Devuelve el código ya validado o lanza un Error con un mensaje para el probador.
  */
 async function generarCodigo(plataforma, esc, plan, opciones) {
   const o = opciones || {};
+  if (O.normalizarProveedor(o.proveedor) === "ollama") {
+    if (!esc.pasos.length) throw new Error(esc.id + " no tiene pasos: escríbelos primero.");
+    const prompt = plataforma === "android" ? instruccionesAndroid(esc, plan, o.pantalla) : instruccionesWeb(esc, plan, o.pagina);
+    // Solo se manda texto (el árbol de accesibilidad o la jerarquía de la pantalla), nunca imágenes.
+    const texto = await O.chat({ url: o.ollamaUrl, modelo: o.ollamaModelo, prompt, temperatura: 0.2, espera: o.espera, fetch: o.fetch });
+    return validarCodigo(sinCerco(texto), plataforma, esc, "Ollama");
+  }
   if (!o.clave) throw new Error("Para generar la prueba hace falta la clave de Gemini (El Sol: Configurar clave de Gemini).");
   if (!S.claveValida(o.clave)) throw new Error("La clave de Gemini tiene caracteres que no van (¿se pegó con algo de más?). Vuelve a ponerla con «El Sol: Configurar clave de Gemini».");
   if (!esc.pasos.length) throw new Error(esc.id + " no tiene pasos: escríbelos primero.");
@@ -656,5 +685,5 @@ module.exports = {
   ejecutarWeb, ejecutarAndroid, ejecutarJUnit,
   leerReportePlaywright, leerJUnit, artefactosEn, idDe, resumenError,
   aplicarResultados, observacionConResultado, ponerTitulo,
-  instruccionesWeb, instruccionesAndroid, generarCodigo, validarCodigo, resumirJerarquia, duracionLegible,
+  instruccionesWeb, instruccionesAndroid, huellaGenerados, generarCodigo, validarCodigo, resumirJerarquia, duracionLegible,
 };

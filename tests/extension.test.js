@@ -25,7 +25,7 @@ function vscodeFalso(raiz) {
       workspaceFolders: [{ uri: Uri.file(raiz), name: "demo" }],
       getWorkspaceFolder: () => ({ uri: Uri.file(raiz) }),
       asRelativePath: (p) => path.relative(raiz, typeof p === "string" ? p : p.fsPath).split(path.sep).join("/"),
-      getConfiguration: () => ({ get: () => undefined }),
+      getConfiguration: () => ({ get: (k) => (registro.config || {})[k] }),
       createFileSystemWatcher: () => {
         const v = { cambios: [], onDidChange: (f) => v.cambios.push(f), onDidCreate: (f) => v.cambios.push(f), dispose() {} };
         registro.vigias.push(v);
@@ -85,6 +85,10 @@ function cargarExtension(vscode) {
   }
 }
 
+// claves de prueba armadas por partes: nada con forma de clave real
+const CLAVE_A = "clave-de-prueba-" + "uno";
+const CLAVE_B = "clave-de-prueba-" + "dos";
+const CLAVE_J = "clave-de-prueba-" + "tres";
 const esperar = (ms) => new Promise((r) => setTimeout(r, ms || 20));
 const ultimoEstado = (reg) => [...reg.mensajes].reverse().find((m) => m.tipo === "estado");
 
@@ -220,6 +224,218 @@ module.exports = {
       assert.strictEqual(est.plan.fuente, "mixta");
       assert.ok(/Se agregaron 1/.test(est.aviso));
     } finally {
+      antes === undefined ? delete process.env.APPDATA : (process.env.APPDATA = antes);
+      if (geminiAntes !== undefined) process.env.GEMINI_API_KEY = geminiAntes;
+    }
+  },
+
+  async "la clave vieja pasa al almacenamiento seguro y se quita del JSON"() {
+    const raiz = fs.mkdtempSync(path.join(os.tmpdir(), "elsol-mig-"));
+    const antes = process.env.APPDATA;
+    const geminiAntes = process.env.GEMINI_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+    const appdata = path.join(raiz, "appdata");
+    process.env.APPDATA = appdata;
+    const escribir = (carpeta, datos) => { fs.mkdirSync(path.join(appdata, carpeta), { recursive: true }); fs.writeFileSync(path.join(appdata, carpeta, "config.json"), JSON.stringify(datos)); };
+    const leer = (carpeta) => fs.readFileSync(path.join(appdata, carpeta, "config.json"), "utf8");
+    const arrancar = async (secretos, globalState) => {
+      const { vscode, registro } = vscodeFalso(raiz);
+      const ext = cargarExtension(vscode);
+      ext.activate({ subscriptions: [], extensionPath: path.join(__dirname, "..", "vscode"), globalState,
+        secrets: { get: async (k) => secretos[k], store: async (k, v) => { secretos[k] = v; }, delete: async (k) => { delete secretos[k]; } } });
+      await esperar(50);
+      return registro;
+    };
+    const estado = () => { const m = {}; return { get: (k) => m[k], update: async (k, v) => { m[k] = v; } }; };
+    try {
+      // 1) clave en el JSON propio: se copia, se quita del JSON (queda el modelo) y se avisa sin mostrar la clave
+      escribir("ElSol", { clave: CLAVE_A, modelo: "gemini-x" });
+      escribir("Justicia", { clave: CLAVE_J });
+      const justicia = leer("Justicia");
+      const secretos = {};
+      let reg = await arrancar(secretos, estado());
+      assert.strictEqual(secretos["elsol.claveGemini"], CLAVE_A, "la de El Sol gana a la de La Justicia");
+      assert.deepStrictEqual(JSON.parse(leer("ElSol")), { modelo: "gemini-x" });
+      assert.strictEqual(leer("Justicia"), justicia, "el JSON de La Justicia no se toca");
+      assert.strictEqual(reg.avisos.length, 1);
+      assert.ok(/almacenamiento seguro/.test(reg.avisos[0][1]));
+      assert.ok(!JSON.stringify(reg.avisos).includes("clave-de-prueba-" + "uno") && !JSON.stringify(reg.avisos).includes("clave-de-prueba-" + "tres"), "la clave no aparece en los mensajes");
+
+      // 2) otra vez: no hay nada que migrar ni que avisar
+      reg = await arrancar(secretos, estado());
+      assert.strictEqual(reg.avisos.length, 0);
+      assert.strictEqual(secretos["elsol.claveGemini"], CLAVE_A);
+
+      // 3) solo La Justicia: se copia una vez, sin modificar su archivo; y no se vuelve a leer
+      fs.unlinkSync(path.join(appdata, "ElSol", "config.json"));
+      const s3 = {};
+      const g3 = estado();
+      reg = await arrancar(s3, g3);
+      assert.strictEqual(s3["elsol.claveGemini"], CLAVE_J);
+      assert.strictEqual(leer("Justicia"), justicia);
+      assert.ok(!JSON.stringify(reg.avisos).includes("clave-de-prueba-" + "tres"));
+      delete s3["elsol.claveGemini"]; // el usuario la borra
+      await arrancar(s3, g3);
+      assert.strictEqual(s3["elsol.claveGemini"], undefined, "no se vuelve a copiar de La Justicia");
+
+      // 4) La Justicia ya sin clave: no pasa nada
+      escribir("Justicia", { otra: 1 });
+      const s4 = {};
+      reg = await arrancar(s4, estado());
+      assert.deepStrictEqual([s4["elsol.claveGemini"], reg.avisos.length], [undefined, 0]);
+    } finally {
+      antes === undefined ? delete process.env.APPDATA : (process.env.APPDATA = antes);
+      if (geminiAntes !== undefined) process.env.GEMINI_API_KEY = geminiAntes;
+    }
+  },
+
+  async "migración: no se quita nada si hay otra clave guardada, ni si el JSON no se puede leer"() {
+    const raiz = fs.mkdtempSync(path.join(os.tmpdir(), "elsol-mig2-"));
+    const antes = process.env.APPDATA;
+    const geminiAntes = process.env.GEMINI_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+    const appdata = path.join(raiz, "appdata");
+    process.env.APPDATA = appdata;
+    fs.mkdirSync(path.join(appdata, "ElSol"), { recursive: true });
+    const archivo = path.join(appdata, "ElSol", "config.json");
+    const estado = () => { const m = {}; return { get: (k) => m[k], update: async (k, v) => { m[k] = v; } }; };
+    const arrancar = async (secretos, gs) => {
+      const { vscode, registro } = vscodeFalso(raiz);
+      const ext = cargarExtension(vscode);
+      ext.activate({ subscriptions: [], extensionPath: path.join(__dirname, "..", "vscode"), globalState: gs,
+        secrets: { get: async (k) => secretos[k], store: async (k, v) => { secretos[k] = v; }, delete: async (k) => { delete secretos[k]; } } });
+      await esperar(50);
+      return registro;
+    };
+    try {
+      // a) ya había OTRA clave guardada: el archivo no se toca y se avisa una sola vez
+      const contenido = JSON.stringify({ clave: CLAVE_A, modelo: "m" });
+      fs.writeFileSync(archivo, contenido);
+      const secretos = { "elsol.claveGemini": CLAVE_B };
+      const gs = estado();
+      let reg = await arrancar(secretos, gs);
+      assert.strictEqual(fs.readFileSync(archivo, "utf8"), contenido);
+      assert.strictEqual(secretos["elsol.claveGemini"], CLAVE_B);
+      assert.strictEqual(reg.avisos.length, 1);
+      assert.ok(/dos claves/.test(reg.avisos[0][1]) && /Configurar clave/.test(reg.avisos[0][1]));
+      assert.ok(!JSON.stringify(reg.avisos).includes("clave-de-prueba"));
+      reg = await arrancar(secretos, gs);
+      assert.strictEqual(reg.avisos.length, 0, "el aviso sale una sola vez");
+
+      // b) la clave guardada es la misma (aunque el JSON la traiga con comillas/espacios): se quita y el mensaje es honesto
+      fs.writeFileSync(archivo, JSON.stringify({ clave: " \"" + CLAVE_B + "\" ", modelo: "m" }));
+      reg = await arrancar({ "elsol.claveGemini": CLAVE_B }, estado());
+      assert.deepStrictEqual(JSON.parse(fs.readFileSync(archivo, "utf8")), { modelo: "m" });
+      assert.ok(/ya estaba en el almacenamiento seguro/.test(reg.avisos[0][1]));
+      assert.ok(!/pasé tu clave/.test(reg.avisos[0][1]));
+
+      // c) si no se pudo guardar de verdad, tampoco se quita del archivo
+      fs.writeFileSync(archivo, JSON.stringify({ clave: CLAVE_A }));
+      const { vscode } = vscodeFalso(raiz);
+      const ext = cargarExtension(vscode);
+      ext.activate({ subscriptions: [], extensionPath: path.join(__dirname, "..", "vscode"), globalState: estado(),
+        secrets: { get: async () => undefined, store: async () => {}, delete: async () => {} } });
+      await esperar(50);
+      assert.strictEqual(JSON.parse(fs.readFileSync(archivo, "utf8")).clave, CLAVE_A);
+
+      // d) JSON ilegible (coma final): no se toca ni se borra; avisa una vez
+      const roto = '{ "clave": "' + CLAVE_A + '", }';
+      fs.writeFileSync(archivo, roto);
+      const g4 = estado();
+      reg = await arrancar({}, g4);
+      assert.strictEqual(fs.readFileSync(archivo, "utf8"), roto);
+      assert.ok(reg.avisos.some(([, m]) => /no se puede leer; puede tener tu clave en texto plano/.test(m)));
+      assert.ok(!JSON.stringify(reg.avisos).includes("clave-de-prueba"));
+      reg = await arrancar({}, g4);
+      assert.ok(!reg.avisos.some(([, m]) => /no se puede leer/.test(m)), "una sola vez");
+
+      // e) UTF-16 LE (PowerShell 5 con >): se entiende y se migra
+      fs.writeFileSync(archivo, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(JSON.stringify({ clave: CLAVE_A, modelo: "m" }), "utf16le")]));
+      const s5 = {};
+      await arrancar(s5, estado());
+      assert.strictEqual(s5["elsol.claveGemini"], CLAVE_A);
+      assert.deepStrictEqual(JSON.parse(fs.readFileSync(archivo, "utf8")), { modelo: "m" });
+    } finally {
+      antes === undefined ? delete process.env.APPDATA : (process.env.APPDATA = antes);
+      if (geminiAntes !== undefined) process.env.GEMINI_API_KEY = geminiAntes;
+    }
+  },
+
+  async "pruebas generadas por IA piden confirmación antes de ejecutarse"() {
+    const raiz = fs.mkdtempSync(path.join(os.tmpdir(), "elsol-conf-"));
+    const antes = process.env.APPDATA;
+    process.env.APPDATA = path.join(raiz, "appdata");
+    try {
+      const { vscode, registro } = vscodeFalso(raiz);
+      const ext = cargarExtension(vscode);
+      ext.activate({ subscriptions: [], extensionPath: path.join(__dirname, "..", "vscode"), secrets: { get: async () => undefined, store: async () => {}, delete: async () => {} } });
+      registro.comandos["elsol.nuevo"]();
+      await esperar();
+      const panel = registro.paneles[0];
+      await panel.enviar({ tipo: "crear", modo: "plantilla", titulo: "Exportar", caso: "Exportar reporte a Excel\n- Debe incluir columnas" });
+      const est = ultimoEstado(registro);
+      const carpeta = path.join(raiz, est.carpeta);
+      const S = require("../vscode/nucleo/sol.js");
+      const E = require("../vscode/nucleo/e2e.js");
+      const plan = S.leerPlan(carpeta);
+      const id = plan.escenarios[0].id;
+      fs.mkdirSync(path.join(carpeta, "e2e"), { recursive: true });
+      fs.writeFileSync(path.join(carpeta, "e2e", id + ".spec.ts"), "import { test } from '@playwright/test';\ntest('x', async () => {});\n");
+      plan.escenarios[0].automatizacion = { plataforma: "web", archivo: "e2e/" + id + ".spec.ts", origen: "ollama" };
+      S.guardarPlan(carpeta, plan);
+      const h1 = E.huellaGenerados(carpeta, S.leerPlan(carpeta), []);
+      assert.ok(h1);
+      fs.appendFileSync(path.join(carpeta, "e2e", id + ".spec.ts"), "// cambió\n");
+      assert.notStrictEqual(E.huellaGenerados(carpeta, S.leerPlan(carpeta), []), h1, "si el código cambia, la huella cambia");
+      const p2 = S.leerPlan(carpeta);
+      p2.escenarios[0].automatizacion.origen = "grabada";
+      assert.strictEqual(E.huellaGenerados(carpeta, p2, []), "", "lo grabado o existente no pide confirmación");
+
+      // el panel abre el plan; sin confirmar no se ejecuta nada
+      for (const v of registro.vigias) for (const f of v.cambios) f(); // el panel recarga el plan del disco
+      await esperar();
+      registro.respuestaModal = undefined;
+      registro.avisos.length = 0;
+      const p = registro.paneles[0];
+      await p.enviar({ tipo: "e2eEjecutar", ids: [id] });
+      assert.ok(registro.avisos.some(([t, m]) => t === "aviso" && /escritas por IA/.test(m)), "pidió confirmación");
+      assert.strictEqual(registro.salida.length, 0, "sin confirmar no se ejecutó nada");
+    } finally {
+      antes === undefined ? delete process.env.APPDATA : (process.env.APPDATA = antes);
+    }
+  },
+
+  async "con Ollama no pide clave y arma los escenarios en local"() {
+    const raiz = fs.mkdtempSync(path.join(os.tmpdir(), "elsol-oll-"));
+    const antes = process.env.APPDATA;
+    process.env.APPDATA = path.join(raiz, "appdata");
+    const geminiAntes = process.env.GEMINI_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+    const fetchAntes = globalThis.fetch;
+    try {
+      const { vscode, registro } = vscodeFalso(raiz);
+      registro.config = { proveedor: "ollama", ollamaModelo: "qwen3.5:4b" };
+      const ext = cargarExtension(vscode);
+      ext.activate({ subscriptions: [], extensionPath: path.join(__dirname, "..", "vscode"), secrets: { get: async () => undefined, store: async () => {}, delete: async () => {} } });
+      let llamada = null;
+      globalThis.fetch = async (url, op) => {
+        llamada = { url, cuerpo: JSON.parse(op.body) };
+        const contenido = JSON.stringify({ escenarios: [{ titulo: "Exportar con filas", tipo: "feliz", prioridad: "alta", pasos: ["Abrir", "Exportar"], esperado: "Se descarga" }] });
+        return { ok: true, status: 200, text: async () => JSON.stringify({ message: { role: "assistant", content: contenido }, done: true }) };
+      };
+      registro.comandos["elsol.nuevo"]();
+      await esperar();
+      const panel = registro.paneles[0];
+      await panel.enviar({ tipo: "crear", modo: "gemini", titulo: "Exportar", caso: "Exportar reporte a Excel" });
+      const est = ultimoEstado(registro);
+      assert.strictEqual(est.proveedor, "ollama");
+      assert.strictEqual(est.plan.fuente, "ollama");
+      assert.deepStrictEqual(est.plan.escenarios.map((e) => e.titulo), ["Exportar con filas"]);
+      assert.strictEqual(llamada.url, "http://localhost:11434/api/chat");
+      assert.strictEqual(llamada.cuerpo.think, false);
+      assert.ok(!registro.avisos.some(([t]) => t === "aviso"), "sin avisos de clave");
+    } finally {
+      globalThis.fetch = fetchAntes;
       antes === undefined ? delete process.env.APPDATA : (process.env.APPDATA = antes);
       if (geminiAntes !== undefined) process.env.GEMINI_API_KEY = geminiAntes;
     }
