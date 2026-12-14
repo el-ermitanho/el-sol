@@ -247,4 +247,49 @@ module.exports = {
     assert.deepStrictEqual(c.args.slice(0, 5), ["--device", "ZY22KKQ9LD", "test", "-e", "U=ana"]);
     assert.ok(E.entornoMaestro({}).MAESTRO_CLI_NO_ANALYTICS === "true");
   },
+
+  // ---- auditoría del 14 dic: sin consola en Windows (lanzador.js, copia del de El Mundo)
+  "lanzador: maestro.bat con valores hostiles de e2e/.env va por cmd.exe escapado": async () => {
+    const L = require("../vscode/nucleo/lanzador.js");
+    const hostiles = { CLAVE: 'a" & calc.exe & rem "', OTRA: "%PATH%!x!", URL: "http://x/$(calc)" };
+    const c = E.comandoMaestro("C:\\plan", { plataforma: "android", archivo: "e2e/E01.yaml" }, "E01", { env: hostiles, bin: "C:\\Users\\Ana Pérez\\maestro\\bin\\maestro.bat" });
+    let visto = null;
+    const spawn = (cmd, args, op) => {
+      visto = { cmd, args, op };
+      const h = new (require("events").EventEmitter)();
+      setImmediate(() => h.emit("close", 0));
+      return h;
+    };
+    await E.correr(c, { spawn, cwd: "C:\\repo", plataforma: "win32", resolver: (x) => x });
+    assert.ok(/\\System32\\cmd\.exe$/i.test(visto.cmd), visto.cmd);
+    assert.strictEqual(visto.op.windowsVerbatimArguments, true);
+    assert.ok(!visto.op.shell, "sin shell");
+    assert.deepStrictEqual(visto.args.slice(0, 6), ["/d", "/q", "/e:on", "/v:off", "/s", "/c"]);
+    const linea = visto.args[6];
+    assert.ok(linea.includes('""C:\\Users\\Ana Pérez\\maestro\\bin\\maestro.bat"'), linea);
+    assert.ok(linea.includes('"CLAVE=a"" & calc.exe & rem """'), linea);
+    assert.ok(linea.includes('"OTRA=%%cd:~,%PATH%%cd:~,%!x!"'), linea); // % neutralizado; !x! no se expande con /v:off
+    // cada argumento queda entre comillas (los & y $( quedan dentro): fuera de comillas no hay nada activo
+    let dentro = false, libres = "";
+    for (const ch of linea.slice(1, -1)) { if (ch === '"') dentro = !dentro; else if (!dentro) libres += ch; }
+    assert.ok(!/[&|<>()^]/.test(libres), libres);
+    assert.deepStrictEqual(L.plan("npx", ["playwright", "test"], { plataforma: "linux" }), { archivo: "npx", args: ["playwright", "test"], verbatim: false });
+  },
+
+  "lanzador: un programa plantado en la carpeta del proyecto no se usa": () => {
+    const L = require("../vscode/nucleo/lanzador.js");
+    const existe = (p) => ["C:\\repo\\maestro.bat", "C:\\bin\\maestro.bat"].includes(p);
+    assert.strictEqual(L.resolverWindows("maestro", { PATH: "C:\\repo;.;C:\\bin", existe, excluir: ["C:\\repo"] }), "C:\\bin\\maestro.bat");
+    assert.strictEqual(L.resolverWindows("maestro", { PATH: "C:\\repo", existe, excluir: ["c:\\REPO\\"] }), null);
+    assert.throws(() => L.planWindows("x", ["a\nb"], { resolver: () => "C:\\x.cmd", env: {} }), /salto de línea/);
+  },
+
+  "lanzador: terminal de VS Code sin shell (grabar web / Maestro Studio)": () => {
+    const L = require("../vscode/nucleo/lanzador.js");
+    const t = L.paraTerminal("npx", ["playwright", "codegen", "http://x/$(calc)"], { plataforma: "linux" });
+    assert.deepStrictEqual(t, { shellPath: "npx", shellArgs: ["playwright", "codegen", "http://x/$(calc)"] });
+    const w = L.paraTerminal("npx", ["playwright", "codegen", "http://x/$(calc)"], { plataforma: "win32", execPath: "C:\\nodejs\\node.exe", existe: () => true });
+    assert.strictEqual(w.shellPath, "C:\\nodejs\\node.exe");
+    assert.deepStrictEqual(w.shellArgs.slice(1), ["playwright", "codegen", "http://x/$(calc)"]);
+  },
 };

@@ -21,8 +21,18 @@ const paneles = new Map(); // carpeta del plan → Panel
 let salidaE2E = null; // canal de salida de las pruebas end-to-end
 
 /** En Windows la terminal suele ser PowerShell, que puede bloquear npx.ps1: se usan npx.cmd y npm.cmd. */
-function paraTerminal(linea) {
+/**
+ * Terminal que corre el programa directo, sin shell (auditoría del 14 dic): antes se escribía la línea
+ * en PowerShell con sendText, y una URL o ruta del plan con $(…) o & se ejecutaba.
+ */
+/** Solo para líneas FIJAS escritas aquí (instalar Playwright): nada que venga del plan o del repo. */
+function lineaFija(linea) {
   return process.platform === "win32" ? linea.replace(/^(npx|npm)(?=\s)/, "$1.cmd") : linea;
+}
+
+function terminalDe(nombre, cwd, c) {
+  const t = require("./nucleo/lanzador.js").paraTerminal(c.cmd, c.args, { excluir: cwd ? [cwd] : [] });
+  return vscode.window.createTerminal({ name: nombre, cwd, shellPath: t.shellPath, shellArgs: t.shellArgs });
 }
 
 let contexto;
@@ -711,15 +721,24 @@ class Panel {
     E.prepararCarpeta(this.carpeta, this.plan);
     e.automatizacion = E.normalizarAutomatizacion({ plataforma, archivo, origen: "grabada" });
     this.guardar();
-    const terminal = vscode.window.createTerminal({ name: "El Sol · grabar " + e.id, cwd: this.raiz() });
-    terminal.show();
+    const nombre = "El Sol · grabar " + e.id;
     if (plataforma === "android") {
-      terminal.sendText(paraTerminal(E.lineaDeComando({ cmd: E.binMaestro(), args: E.conDispositivo(["studio"], ajustes().dispositivo) })));
+      try {
+        terminalDe(nombre, this.raiz(), { cmd: E.binMaestro(), args: E.conDispositivo(["studio"], ajustes().dispositivo) }).show();
+      } catch (err) {
+        vscode.window.showErrorMessage("El Sol: " + err.message);
+        return this.enviarEstado();
+      }
       vscode.window.showInformationMessage("El Sol: en Maestro Studio arma el flujo de " + e.id + " sobre el celular o el emulador y guárdalo como " + path.join(path.basename(this.carpeta), archivo) + ". Después toca ▶ Ejecutar.", "Abrir la carpeta e2e")
         .then((b) => b && vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(E.carpetaE2E(this.carpeta))));
     } else {
       if (!(await this.hayPlaywright())) return;
-      terminal.sendText(paraTerminal(E.lineaDeComando(E.comandoGrabarWeb(this.carpeta, e.automatizacion, dato))));
+      try {
+        terminalDe(nombre, this.raiz(), E.comandoGrabarWeb(this.carpeta, e.automatizacion, dato)).show();
+      } catch (err) {
+        vscode.window.showErrorMessage("El Sol: " + err.message);
+        return this.enviarEstado();
+      }
       vscode.window.showInformationMessage("El Sol: se abre el navegador. Haz los pasos de " + e.id + " y, para verificar el resultado, usa los botones de aserción de la barra de Playwright. Al cerrar el navegador la prueba queda en " + archivo + ".");
     }
     return this.enviarEstado();
@@ -811,9 +830,9 @@ class Panel {
     }
     const terminal = vscode.window.createTerminal({ name: "El Sol · instalar Playwright", cwd: this.raiz() });
     terminal.show();
-    if (!fs.existsSync(path.join(this.raiz(), "package.json"))) terminal.sendText(paraTerminal("npm init -y"));
-    terminal.sendText(paraTerminal("npm install -D @playwright/test"));
-    terminal.sendText(paraTerminal("npx playwright install chromium"));
+    if (!fs.existsSync(path.join(this.raiz(), "package.json"))) terminal.sendText(lineaFija("npm init -y"));
+    terminal.sendText(lineaFija("npm install -D @playwright/test"));
+    terminal.sendText(lineaFija("npx playwright install chromium"));
   }
 
   avisoMaestro(siempre) {
