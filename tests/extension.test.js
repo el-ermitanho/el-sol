@@ -478,7 +478,8 @@ module.exports = {
       fs.writeFileSync(path.join(carpeta, "e2e", "E02.spec.ts"), "import { test, expect } from '@playwright/test';\ntest('test', async ({ page }) => {\n  await page.goto('/');\n  await expect(page.getByRole('heading')).toHaveText('Adiós', { timeout: 1000 });\n});\n");
       registro.entrada = "com.demo.app"; // pide el paquete de la app la primera vez
       await panel.enviar({ tipo: "e2eGrabar", id: "E02", plataforma: "android" }); // abre Maestro Studio en una terminal
-      assert.deepStrictEqual(registro.terminales.map((t) => t.textos), [["maestro studio"]]);
+      // la terminal corre maestro directo, sin shell (auditoría del 14 dic): nada se escribe con sendText
+      assert.deepStrictEqual(registro.terminales.map((t) => [t.opciones.shellPath, t.opciones.shellArgs, t.textos]), [["maestro", ["studio"], []]]);
       let plan = JSON.parse(fs.readFileSync(path.join(carpeta, "sol.json"), "utf8"));
       assert.strictEqual(plan.e2e.url, "http://127.0.0.1:" + servidor.address().port);
       assert.strictEqual(plan.escenarios[0].automatizacion.archivo, "../../tests/portada.spec.ts");

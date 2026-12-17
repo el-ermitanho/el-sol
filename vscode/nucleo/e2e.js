@@ -24,6 +24,7 @@
 const fs = require("fs");
 const path = require("path");
 const childProcess = require("child_process");
+const L = require("./lanzador.js");
 const S = require("./sol.js");
 const O = require("./ollama.js");
 
@@ -404,17 +405,27 @@ function ponerTitulo(codigo, esc) {
 // ---------------------------------------------------------------- ejecutar
 
 /**
- * Corre un comando y junta la salida. En Windows va por la consola (npx y maestro son .cmd/.bat).
- * opciones: { cwd, env, alSalir(texto), spawn, señal: AbortSignal }
+ * Corre un comando y junta la salida, SIN consola: en Windows npx va con node y maestro.bat con
+ * cmd.exe escapado (lanzador.js). Solo `consola: true` (el comando que el probador escribe para JUnit)
+ * pasa por la shell, a propósito: es su propia línea de terminal.
+ * opciones: { cwd, env, alSalir(texto), spawn, señal: AbortSignal, consola }
  */
 function correr(c, opciones) {
   const o = opciones || {};
   const lanzar = o.spawn || childProcess.spawn;
   return new Promise((ok) => {
     const env = Object.assign({}, process.env, o.env || {}, { FORCE_COLOR: "0" });
-    const hijo = process.platform === "win32"
-      ? lanzar(lineaDeComando(c), [], { cwd: o.cwd, env, shell: true, windowsHide: true })
-      : lanzar(c.cmd, c.args, { cwd: o.cwd, env });
+    let hijo;
+    if (o.consola) hijo = lanzar(c.cmd, [], { cwd: o.cwd, env, shell: true, windowsHide: true });
+    else {
+      let p;
+      try {
+        p = L.plan(c.cmd, c.args, { excluir: o.cwd ? [o.cwd] : [], plataforma: o.plataforma, resolver: o.resolver });
+      } catch (e) {
+        return ok({ codigo: -1, salida: e.message, noEncontrado: e.code === "ENOENT" });
+      }
+      hijo = lanzar(p.archivo, p.args, { cwd: o.cwd, env, windowsHide: true, windowsVerbatimArguments: p.verbatim });
+    }
     let salida = "";
     const recibir = (d) => { const t = d.toString(); salida += t; if (o.alSalir) o.alSalir(t); };
     if (hijo.stdout) hijo.stdout.on("data", recibir);
@@ -523,8 +534,7 @@ async function ejecutarJUnit(comando, reporte, opciones) {
   const o = opciones || {};
   try { fs.rmSync(reporte, { force: true }); } catch (e) { /* */ }
   // el comando lo escribe el probador tal cual lo usaría en la terminal: va completo a la consola
-  const lanzar = o.spawn || ((_cmd, _args, op) => childProcess.spawn(comando, Object.assign({}, op, { shell: true })));
-  const r = await correr({ cmd: comando, args: [] }, Object.assign({}, o, { spawn: lanzar }));
+  const r = await correr({ cmd: comando, args: [] }, Object.assign({}, o, { consola: true }));
   const resultados = fs.existsSync(reporte) ? leerJUnit(fs.readFileSync(reporte, "utf8")) : [];
   return { resultados, salida: r.salida, noEncontrado: r.noEncontrado, ejecutadas: resultados.length };
 }
