@@ -291,7 +291,7 @@ module.exports = {
     assert.strictEqual(r.resumen.veredicto, "fallos");
     let txt = "";
     try {
-      txt = execFileSync("pdftotext", ["-layout", r.ruta, "-"], { encoding: "utf8" });
+      txt = execFileSync("pdftotext", ["-layout", "-enc", "UTF-8", r.ruta, "-"], { encoding: "utf8" });
     } catch (e) {
       return; // sin pdftotext (Windows): basta con que se haya generado
     }
@@ -299,8 +299,13 @@ module.exports = {
       "E01", "Con captura", "Todo bien", "alta.png", "logcat.txt", "va adjunto dentro de este PDF", "no se encontró el archivo", "Página 1 de", "ñandú OK"]) {
       assert.ok(txt.includes(t), "falta en el PDF: " + t);
     }
-    const adj = execFileSync("pdfdetach", ["-list", r.ruta], { encoding: "utf8" });
-    assert.ok(/E02-01-logcat\.txt/.test(adj) && /E02-02-danada\.png/.test(adj), adj);
+    let adj = null;
+    try {
+      adj = execFileSync("pdfdetach", ["-list", r.ruta], { encoding: "utf8" });
+    } catch (e) {
+      if (e.code !== "ENOENT") throw e; // Git para Windows trae pdftotext, pero no pdfdetach
+    }
+    if (adj !== null) assert.ok(/E02-01-logcat\.txt/.test(adj) && /E02-02-danada\.png/.test(adj), adj);
     // regenerar reemplaza el anterior
     const r2 = await I.generarInforme(c);
     assert.strictEqual(r2.ruta, r.ruta);

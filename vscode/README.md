@@ -22,10 +22,10 @@ Mira un informe de ejemplo: [docs/ejemplo-informe.pdf](https://github.com/davids
 
 ## Instalar (Windows)
 
-1. Doble clic en **`Instalar.bat`**. Instala `dist/el-sol-0.3.3.vsix` en VS Code y en Kiro (los que encuentre).
+1. Doble clic en **`Instalar.bat`**. Instala `dist/el-sol-0.4.0.vsix` en VS Code y en Kiro (los que encuentre).
 2. Clave de Gemini (opcional): ponla con **El Sol: Configurar clave de Gemini**. Se guarda en el **almacenamiento seguro** del editor, nunca en un archivo de texto. Si tenías una clave en `%APPDATA%\ElSol\config.json` (versiones anteriores), la extensión la pasa sola al almacenamiento seguro, la quita de ese archivo y te avisa; si la tenías en La Justicia, la copia una sola vez (sin tocar el archivo de La Justicia). Prefieres no usar clave: elige **Ollama** (abajo).
 
-A mano: Extensiones → `···` → **Instalar desde VSIX…** → `dist/el-sol-0.3.3.vsix`.
+A mano: Extensiones → `···` → **Instalar desde VSIX…** → `dist/el-sol-0.4.0.vsix`.
 
 No necesita Node.js ni instalar paquetes: la extensión corre con el motor del propio editor y trae su generador de PDF.
 
